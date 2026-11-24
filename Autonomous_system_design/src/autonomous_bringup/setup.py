@@ -13,7 +13,7 @@ setup(
         ('share/' + package_name + '/launch',
             ['launch/shellcar_gazebo.launch.py']),
         ('share/' + package_name + '/config',
-            ['config/gazebo.yaml']),
+            ['config/gazebo.yaml', 'config/config.yaml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

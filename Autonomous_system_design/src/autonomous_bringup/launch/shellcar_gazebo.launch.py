@@ -7,6 +7,8 @@ from launch.actions import SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command
 from launch_ros.actions import Node
+from launch.actions import TimerAction
+
 
 
 def generate_launch_description():
@@ -19,10 +21,12 @@ def generate_launch_description():
 	gazebo_share = Path(get_package_share_directory('ros_gz_sim'))
 	model_file = description_share / 'urdf' / 'shellcarlaunch.urdf.xacro'
 	rviz_file = description_share / 'rviz' / 'urdf.rviz'
-	world_file = description_share / 'worlds' / 'world.sdf'
+	world_file = description_share / 'worlds' / 'model.sdf'
 	bridge_config = bringup_share / 'config' / 'gazebo.yaml'
+	motion_config = bringup_share / 'config' / 'config.yaml'
 	resource_path = os.pathsep.join([
 		str(description_share.parent),
+		str(description_share),
 		os.environ.get('GZ_SIM_RESOURCE_PATH', ''),
 	])
 
@@ -41,8 +45,9 @@ def generate_launch_description():
 	robot_state_publisher = Node(
 		package='robot_state_publisher',
 		executable='robot_state_publisher',
-		parameters=[robot_description],
+		parameters=[robot_description, {'use_sim_time': True}],
 		output='screen',
+		
 	)
 
 	spawn_robot = Node(
@@ -51,6 +56,7 @@ def generate_launch_description():
 		arguments=[
 			'-topic', 'robot_description',
 			'-name', 'shell_car',
+			'-x', '-4.5',
 			'-z', '0.1',
 		],
 		output='screen',
@@ -59,22 +65,39 @@ def generate_launch_description():
 	ros_gz_bridge = Node(
 		package='ros_gz_bridge',
 		executable='parameter_bridge',
-		parameters=[{'config_file': str(bridge_config)}],
+		parameters=[
+			{'config_file': str(bridge_config)},
+			{'use_sim_time': True},
+		],
 		output='screen',
 	)
 
 	rviz = Node(
-		package='rviz2',
-		executable='rviz2',
-		arguments=['-d', str(rviz_file)],
-		output='screen',
+    package='rviz2',
+    executable='rviz2',
+    arguments=['-d', str(rviz_file)],
+    parameters=[{'use_sim_time': True}],
+    output='screen',
 	)
+	
+	perception = Node(
+    package='autonomous_nav',
+    executable='lane_follower',
+    name='lane_follower_node',
+    parameters=[str(motion_config), {'use_sim_time': True}],
+    output='screen',
+)
 
+	
 	return LaunchDescription([
 		SetEnvironmentVariable('GZ_SIM_RESOURCE_PATH', resource_path),
+		gazebo,
 		robot_state_publisher,
 		ros_gz_bridge,
 		spawn_robot,
 		rviz,
-		gazebo,
+		perception,
+		
+
+	
 	])

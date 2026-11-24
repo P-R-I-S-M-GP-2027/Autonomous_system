@@ -2,11 +2,26 @@
 
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-<!-- Values taken from Shell Car assembly_2.xacro: 2 * wheel_half_track and wheel mesh diameter. -->
-<xacro:property name="wheel_separation" value="0.1451" />
-<xacro:property name="wheel_radius" value="0.036875" />
+ <!-- Values taken from Shell Car assembly_2.xacro: 2 * wheel_half_track and wheel mesh diameter. -->
+ <xacro:property name="wheel_separation" value="0.1451" />
+ <xacro:property name="wheel_radius" value="0.036875" />
 
-<gazebo>
+ <gazebo reference="left_wheel_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+ </gazebo>
+
+ <gazebo reference="right_wheel_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+ </gazebo>
+
+ <gazebo reference="caster_link">
+    <mu1>0.01</mu1>
+    <mu2>0.01</mu2>
+ </gazebo>
+
+ <gazebo>
      <plugin filename="gz-sim-diff-drive-system"
          name="gz::sim::systems::DiffDrive">
          <left_joint>left_wheel_joint</left_joint>
@@ -18,8 +33,8 @@
          <frame_id>odom</frame_id>
          <child_frame_id>base_link</child_frame_id>
      </plugin>
-</gazebo>
-<gazebo>
+ </gazebo>
+ <gazebo>
         <plugin
             filename="gz-sim-joint-state-publisher-system" 
             name="gz::sim::systems::JointStatePublisher">
@@ -27,4 +42,6 @@
             <joint_name>right_wheel_joint</joint_name>
         </plugin>
     </gazebo>
-</robot>    
+</robot>
+
+ 
