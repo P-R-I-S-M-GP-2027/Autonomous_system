@@ -85,17 +85,22 @@
         </visual>
 
         <visual name='lane_outer_horizontal'>
-          <pose>-0.02 -0.2 0.001 0 0 0</pose>
+          <pose>0 -0.2 0.001 0 0 0</pose>
           <geometry><box><size>9.0 0.08 0.002</size></box></geometry>
           <material>
             <ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse><specular>0 0 0 1</specular>
           </material>
         </visual>
 
-        
-
         <visual name='lane_inner_horizontal'>
-          <pose>-0.18 0.2 0.001 0 0 0</pose>
+          <pose>0 0.2 0.001 0 0 0</pose>
+          <geometry><box><size>9.0 0.08 0.002</size></box></geometry>
+          <material>
+            <ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse><specular>0 0 0 1</specular>
+          </material>
+        </visual>
+        <visual name='lane_third_horizontal'>
+          <pose>0 0.6 0.001 0 0 0</pose>
           <geometry><box><size>9.0 0.08 0.002</size></box></geometry>
           <material>
             <ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse><specular>0 0 0 1</specular>
@@ -161,7 +166,7 @@
     <model name='red_obstacle_right'>
       <static>true</static>
       <link name='link'>
-        <pose>-1.0 -0.2 0.05 0 0 0</pose>
+        <pose>-1.0 -0.05 0.05 0 0 0</pose>
         <collision name='collision'>
           <geometry><box><size>0.08 0.08 0.60</size></box></geometry>
         </collision>
@@ -178,7 +183,7 @@
     <model name='red_obstacle_left'>
       <static>true</static>
       <link name='link'>
-        <pose>3.0 0.2 0.05 0 0 0</pose>
+        <pose>3.0 0.4 0.05 0 0 0</pose>
         <collision name='collision'>
           <geometry><box><size>0.08 0.08 0.60</size></box></geometry>
         </collision>
