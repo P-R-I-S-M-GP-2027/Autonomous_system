@@ -11,33 +11,34 @@ lane_follower_node:
 
     # ---- Task selection ----
     task: 2                      # 1 = lane following, 2 = obstacle avoidance
+    num_track_lines: 3           # 3 boundary tapes forming 2 lanes (left + right)
     obstacle_fusion: true        # true: camera sees the obstacle + lidar measures the distance
     obstacle_sensor: lidar       # only used when obstacle_fusion is false ('camera' or 'lidar')
     start_lane: right            # lane the robot starts in ('right' or 'left')
 
     # ---- Driving / steering ----
     linear_speed: 0.5            # base forward speed (m/s)
-    lane_change_speed: 0.2       # speed while switching lanes / approaching an obstacle (m/s)
+    lane_change_speed: 0.4      # speed while switching lanes / approaching an obstacle (m/s)
     kp: 0.005                    # steering gain while following a lane
-    lane_change_kp: 0.008        # steering gain while switching lanes
-    max_angular: 1.2             # steering command limit (rad/s)
+    lane_change_kp: 0.011        # steering gain while switching lanes
+    max_angular: 1.1             # steering command limit (rad/s)
 
     # ---- Lane (tape) detection ----
     min_lane_area: 150           # ignore tape blobs smaller than this (px^2)
     lane_done_px: 20             # lane change is finished when |error| < this (px)
-    lane_gap_px: 250             # initial guess of pixel distance between the two tapes
-    min_lane_gap_px: 80          # two blobs closer than this are treated as one tape
+    lane_gap_px: 220             # initial guess of pixel distance between the two tapes
+    min_lane_gap_px: 220         # two blobs closer than this are treated as one tape
 
     # ---- Vision (camera detects the obstacle) -- calibrate in Gazebo ----
     sat_thresh: 80               # obstacle pixels are colored (high saturation)
     val_thresh: 40               # ...and not black (excludes the tape)
-    obstacle_min_area: 300       # ignore colored blobs smaller than this (px^2)
-    obstacle_band_px: 60         # half-width of the search band around the current lane (px)
-    vision_near_y: 0.5           # blob must reach this image row (fraction of height)
+    obstacle_min_area: 120       # ignore colored blobs smaller than this (px^2)
+    obstacle_band_px: 90         # half-width of the search band around the current lane (px)
+    vision_near_y: 0.30          # blob must reach this image row (fraction of height)
     obstacle_trigger_y: 0.75     # only used in camera-only mode
 
     # ---- LiDAR (measures the distance) ----
-    obstacle_dist: 0.45          # switch lane when the obstacle is closer than this (m)
+    obstacle_dist: 0.5          # switch lane when the obstacle is closer than this (m)
     obstacle_slow_dist: 0.8      # slow down when a seen obstacle is closer than this (m)
     obstacle_half_width: 0.15    # only count points within +/- this sideways of the robot (m)
     lidar_angle_offset: 0.0      # rotate lidar angles if 0 rad is not forward (rad)
@@ -45,7 +46,7 @@ lane_follower_node:
     lidar_debug: true            # log the nearest lidar point once per second
 
     # ---- Lane switching behaviour ----
-    lane_change_min_time: 0.8    # don't finish a lane change before this (s)
+    lane_change_min_time: 0.4    # don't finish a lane change before this (s)
     lane_change_timeout: 6.0     # give up waiting for the change to finish after this (s)
     obstacle_confirm_frames: 2   # consecutive detections required
     obstacle_cooldown: 2.0       # ignore obstacles this long after a lane change (s)

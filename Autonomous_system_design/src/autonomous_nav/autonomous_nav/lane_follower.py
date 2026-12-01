@@ -246,7 +246,14 @@ class LaneFollowerNode(Node):
             self.lane_gap = 0.8 * self.lane_gap + 0.2 * gap
             cy = 0.5 * (lines[0][1] + lines[1][1])
 
-            if self.lane == 'right':
+            if all(t[k] is not None for k in ('left', 'mid', 'right')):
+                err_lm = abs(b0_x - t['left']) + abs(b1_x - t['mid'])
+                err_mr = abs(b0_x - t['mid']) + abs(b1_x - t['right'])
+                pair = 'lm' if err_lm <= err_mr else 'mr'
+            else:
+                pair = 'mr' if self.lane == 'right' else 'lm'
+
+            if pair == 'mr':
                 t['mid'], t['right'] = b0_x, b1_x
                 t['left'] = b0_x - self.lane_gap
             else:
