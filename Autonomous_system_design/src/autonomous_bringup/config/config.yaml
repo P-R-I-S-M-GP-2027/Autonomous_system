@@ -9,8 +9,6 @@ lane_follower_node:
     scan_topic: /scan
     cmd_vel_topic: /cmd_vel
 
-    # ---- Task selection ----
-    task: 2                      # 1 = lane following, 2 = obstacle avoidance
     num_track_lines: 3           # 3 boundary tapes forming 2 lanes (left + right)
     obstacle_fusion: true        # true: camera sees the obstacle + lidar measures the distance
     obstacle_sensor: lidar       # only used when obstacle_fusion is false ('camera' or 'lidar')
@@ -38,7 +36,7 @@ lane_follower_node:
     obstacle_trigger_y: 0.75     # only used in camera-only mode
 
     # ---- LiDAR (measures the distance) ----
-    obstacle_dist: 0.5          # switch lane when the obstacle is closer than this (m)
+    obstacle_dist: 1.0          # switch lane when the obstacle is closer than this (m)
     obstacle_slow_dist: 0.8      # slow down when a seen obstacle is closer than this (m)
     obstacle_half_width: 0.15    # only count points within +/- this sideways of the robot (m)
     lidar_angle_offset: 0.0      # rotate lidar angles if 0 rad is not forward (rad)

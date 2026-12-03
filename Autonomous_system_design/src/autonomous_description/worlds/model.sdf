@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <sdf version='1.9'>
-  <world name='default'>
+  <world name='task1_world'>
 
     <physics name='default_physics' type='ode'>
       <max_step_size>0.001</max_step_size>
@@ -52,7 +52,7 @@
 
     <!-- Ceramic floor (top surface at z = 0) with two lanes 0.40 m apart (centre to centre).
          Path: straight along +X, then 90 deg left turn up +Y. -->
-    <model name='ceramic_floor'>
+     <model name='ceramic_floor'>
       <static>true</static>
       <link name='link'>
         <collision name='collision'>
@@ -72,8 +72,8 @@
           <pose>0 0 -0.05 0 0 0</pose>
           <geometry><box><size>10 10 0.1</size></box></geometry>
           <material>
-            <ambient>0.82 0.86 0.90 1</ambient>
-            <diffuse>0.82 0.86 0.90 1</diffuse>
+            <ambient>0.6 0.6 0.6 1</ambient>
+            <diffuse>0.6 0.6 0.6 1</diffuse>
             <specular>0.4 0.4 0.4 1</specular>
             <pbr>
               <metal>
@@ -160,44 +160,6 @@
         </visual>
       </link>
     </model>
-
-    <!-- Red obstacles: first 4 cm from the start on the right lane,
-         second 8 cm from the start on the left lane. -->
-    <model name='red_obstacle_right'>
-      <static>true</static>
-      <link name='link'>
-        <pose>-1.0 -0.05 0.05 0 0 0</pose>
-        <collision name='collision'>
-          <geometry><box><size>0.08 0.08 0.60</size></box></geometry>
-        </collision>
-        <visual name='visual'>
-          <geometry><box><size>0.08 0.08 0.60</size></box></geometry>
-          <material>
-            <ambient>1 0 0 1</ambient>
-            <diffuse>1 0 0 1</diffuse>
-            <specular>0.2 0.2 0.2 1</specular>
-          </material>
-        </visual>
-      </link>
-    </model>
-    <model name='red_obstacle_left'>
-      <static>true</static>
-      <link name='link'>
-        <pose>3.0 0.4 0.05 0 0 0</pose>
-        <collision name='collision'>
-          <geometry><box><size>0.08 0.08 0.60</size></box></geometry>
-        </collision>
-        <visual name='visual'>
-          <geometry><box><size>0.08 0.08 0.60</size></box></geometry>
-          <material>
-            <ambient>1 0 0 1</ambient>
-            <diffuse>1 0 0 1</diffuse>
-            <specular>0.2 0.2 0.2 1</specular>
-          </material>
-        </visual>
-      </link>
-    </model>
-
 
   </world>
 </sdf>

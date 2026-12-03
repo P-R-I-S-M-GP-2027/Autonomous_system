@@ -16,9 +16,11 @@ class LaneFollowerNode(Node):
             'camera_topic': '/camera/image_raw',
             'scan_topic': '/scan',
             'cmd_vel_topic': '/cmd_vel',
-            'task': 2,
+            # >>> REMOVED: 'task': 2,
             'num_track_lines': 2,
             'obstacle_sensor': 'lidar',
+            # >>> NEW: replaces the hard-coded "< 2" check; set to -1 for unlimited avoidance
+            'max_lane_changes': 2,
             'linear_speed': 0.5,
             'lane_change_speed': 0.2,
             'kp': 0.005,
@@ -78,8 +80,9 @@ class LaneFollowerNode(Node):
 
         self.bridge = CvBridge()
         mode = 'camera detects + lidar measures' if self.use_fusion else f'{self.obstacle_sensor} only'
+        # >>> CHANGED: "task {self.task}" removed from the log message
         self.get_logger().info(
-            f'Lane Follower Node Initialized (task {self.task}, track_lines={self.num_track_lines}, '
+            f'Lane Follower Node Initialized (track_lines={self.num_track_lines}, '
             f'obstacle mode: {mode}, start lane: {self.lane}). Awaiting camera feed...'
         )
 
@@ -284,6 +287,10 @@ class LaneFollowerNode(Node):
         cx = self.compute_lane_center_x()
         return int(cx), int(cy)
 
+    # >>> NEW: helper replaces the hard-coded "obstacles_passed < 2" check
+    def can_change_lane(self):
+        return self.max_lane_changes < 0 or self.obstacles_passed < self.max_lane_changes
+
     def image_callback(self, msg):
         try:
             frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
@@ -313,16 +320,16 @@ class LaneFollowerNode(Node):
             if tx is not None and 0 <= tx < width:
                 cv2.line(frame, (int(tx), height - 40), (int(tx), height - 10), col, 3)
 
-        if self.task == 2:
-            cv2.putText(
-                frame,
-                f'lane: {self.lane}{" (CHANGING)" if self.changing else ""}  passed: {self.obstacles_passed}',
-                (10, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                (0, 255, 255),
-                1
-            )
+        # >>> CHANGED: status overlay is always drawn (was: only if self.task == 2)
+        cv2.putText(
+            frame,
+            f'lane: {self.lane}{" (CHANGING)" if self.changing else ""}  passed: {self.obstacles_passed}',
+            (10, 40),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 255, 255),
+            1
+        )
 
         if cx is not None:
             cv2.circle(frame, (int(np.clip(cx, 0, width - 1)), int(cy)), 10, (0, 0, 255), -1)
@@ -330,54 +337,60 @@ class LaneFollowerNode(Node):
             image_center = width // 2
             error = image_center - cx
 
+            # Default behaviour: plain lane following
             speed = self.linear_speed
             gain = self.kp
 
-            if self.task == 2:
-                now = self.now_sec()
-                self.vision_seen = False
+            # >>> CHANGED: removed "if self.task == 2:" wrapper. Obstacle logic always runs;
+            # >>> normal lane following continues until an obstacle is detected, then it acts.
+            now = self.now_sec()
+            self.vision_seen = False
 
-                if self.changing:
+            if self.changing:
+                # ACTION in progress: slow down and steer into the other lane
+                speed = self.lane_change_speed
+                gain = self.lane_change_kp
+                elapsed = now - self.change_start
+                arrived = abs(error) < self.lane_done_px and elapsed >= self.lane_change_min_time
+                if arrived or elapsed > self.lane_change_timeout:
+                    self.changing = False
+                    self.last_change_end = now
+                    self.confirm_count = 0
+                    self.get_logger().info(
+                        f'Lane change done ({"arrived" if arrived else "timeout"}). '
+                        f'Now in {self.lane} lane.'
+                    )
+            # >>> CHANGED: was "elif self.obstacles_passed < 2:"
+            elif self.can_change_lane():
+                in_cooldown = now - self.last_change_end < self.obstacle_cooldown
+                hit = self.is_obstacle_ahead(frame, cx, roi_mask)
+
+                if hit and not in_cooldown:
+                    self.confirm_count += 1
+                else:
+                    self.confirm_count = 0
+
+                if self.confirm_count >= self.obstacle_confirm_frames:
+                    # >>> Obstacle confirmed -> TAKE ACTION (switch lane)
+                    dist = self.current_lidar_distance()
+                    self.obstacles_passed += 1
+                    self.lane = 'left' if self.lane == 'right' else 'right'
+                    self.changing = True
+                    self.change_start = now
+                    self.confirm_count = 0
                     speed = self.lane_change_speed
                     gain = self.lane_change_kp
-                    elapsed = now - self.change_start
-                    arrived = abs(error) < self.lane_done_px and elapsed >= self.lane_change_min_time
-                    if arrived or elapsed > self.lane_change_timeout:
-                        self.changing = False
-                        self.last_change_end = now
-                        self.confirm_count = 0
-                        self.get_logger().info(
-                            f'Lane change done ({"arrived" if arrived else "timeout"}). '
-                            f'Now in {self.lane} lane.'
-                        )
-                elif self.obstacles_passed < 2:
-                    in_cooldown = now - self.last_change_end < self.obstacle_cooldown
-                    hit = self.is_obstacle_ahead(frame, cx, roi_mask)
 
-                    if hit and not in_cooldown:
-                        self.confirm_count += 1
-                    else:
-                        self.confirm_count = 0
-
-                    if self.confirm_count >= self.obstacle_confirm_frames:
-                        dist = self.current_lidar_distance()
-                        self.obstacles_passed += 1
-                        self.lane = 'left' if self.lane == 'right' else 'right'
-                        self.changing = True
-                        self.change_start = now
-                        self.confirm_count = 0
-                        speed = self.lane_change_speed
-                        gain = self.lane_change_kp
-
-                        new_cx = self.compute_lane_center_x()
-                        error = image_center - new_cx
-                        self.get_logger().info(
-                            f'Obstacle {self.obstacles_passed} confirmed (vision + lidar {dist:.2f} m)! '
-                            f'Switching to {self.lane} lane (target center x={new_cx:.0f}px, gap={self.lane_gap:.0f}px).'
-                        )
-                    elif (self.use_fusion and self.vision_seen
-                          and self.current_lidar_distance() <= self.obstacle_slow_dist):
-                        speed = self.lane_change_speed
+                    new_cx = self.compute_lane_center_x()
+                    error = image_center - new_cx
+                    self.get_logger().info(
+                        f'Obstacle {self.obstacles_passed} confirmed (vision + lidar {dist:.2f} m)! '
+                        f'Switching to {self.lane} lane (target center x={new_cx:.0f}px, gap={self.lane_gap:.0f}px).'
+                    )
+                elif (self.use_fusion and self.vision_seen
+                      and self.current_lidar_distance() <= self.obstacle_slow_dist):
+                    # Obstacle approaching but not yet confirmed -> just slow down
+                    speed = self.lane_change_speed
 
             twist.linear.x = speed
             twist.angular.z = float(np.clip(gain * error, -self.max_angular, self.max_angular))

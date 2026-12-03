@@ -11,7 +11,10 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/launch',
-            ['launch/shellcar_gazebo.launch.py']),
+            [
+                'launch/shellcar_gazebo_task1.launch.py',
+                'launch/shellcar_gazebo_task2.launch.py',
+            ]),
         ('share/' + package_name + '/config',
             ['config/gazebo.yaml', 'config/config.yaml']),
     ],
@@ -28,7 +31,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'shellcar = autonomous_bringup.shellcar:main',
+            'autonomous_ui = autonomous_bringup.autonomous_ui:main',
         ],
     },
 )
