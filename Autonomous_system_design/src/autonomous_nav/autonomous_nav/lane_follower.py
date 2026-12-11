@@ -1,11 +1,11 @@
+import cv2
+from cv_bridge import CvBridge
+from geometry_msgs.msg import Twist
+import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, LaserScan
-from geometry_msgs.msg import Twist
-from cv_bridge import CvBridge
-import cv2
-import numpy as np
+from sensor_msgs.msg import Image, LaserScan, Range
 
 
 class LaneFollowerNode(Node):
@@ -14,15 +14,20 @@ class LaneFollowerNode(Node):
 
         defaults = {
             'camera_topic': '/camera/image_raw',
-            'scan_topic': '/scan',
+            'ultrasonic_left_topic': '/ultrasound/front_left',
+            'ultrasonic_center_topic': '/ultrasound/front',
+            'ultrasonic_right_topic': '/ultrasound/front_right',
+            'tof_scan_topic': '/tof/scan',
+            'tof_sensor_x_offset': 0.15346,
             'cmd_vel_topic': '/cmd_vel',
             # >>> REMOVED: 'task': 2,
             'num_track_lines': 2,
-            'obstacle_sensor': 'lidar',
+            'obstacle_sensor': 'ultrasonic',
             # >>> NEW: replaces the hard-coded "< 2" check; set to -1 for unlimited avoidance
             'max_lane_changes': 2,
             'linear_speed': 0.5,
             'lane_change_speed': 0.2,
+            'blocked_speed': 0.0,
             'kp': 0.005,
             'min_lane_area': 150,
             'lane_done_px': 20,
@@ -31,7 +36,7 @@ class LaneFollowerNode(Node):
             'obstacle_band_px': 60,
             'sat_thresh': 80,
             'val_thresh': 40,
-            'obstacle_dist': 0.45,
+            'obstacle_dist': 0.70,
             'obstacle_half_width': 0.10,
             'start_lane': 'right',
             'lane_change_kp': 0.008,
@@ -39,24 +44,33 @@ class LaneFollowerNode(Node):
             'lane_change_timeout': 6.0,
             'obstacle_confirm_frames': 2,
             'obstacle_cooldown': 2.0,
-            'lidar_angle_offset': 0.0,
-            'lidar_min_range': 0.0,
-            'lidar_debug': True,
+            'ultrasonic_angle_offset': 0.0,
+            'ultrasonic_debug': True,
             'obstacle_fusion': True,
+            'fusion_require_vision': True,
             'vision_near_y': 0.5,
             'obstacle_slow_dist': 0.8,
             'lane_gap_px': 250,
             'min_lane_gap_px': 80,
             'max_angular': 1.2,
+            'lost_lane_hold': 0.3,
+            'ultrasonic_timeout': 0.5,
+            'tof_timeout': 0.5,
         }
         for name, default in defaults.items():
             self.declare_parameter(name, default)
             setattr(self, name, self.get_parameter(name).value)
 
         self.use_fusion = bool(self.obstacle_fusion)
-        self.lidar_distance = float('inf')
-        self.scan_time = -1e9
-        self.obstacle_detected = False
+        self.ultrasonic_ranges = {'left': None, 'center': None, 'right': None}
+        self.ultrasonic_times = {'left': -1e9, 'center': -1e9, 'right': -1e9}
+        self.tof_distance = float('inf')
+        self.tof_time = -1e9
+        self.ultrasonic_mounts = {
+            'left': (0.13749, 0.059015, 0.5236),
+            'center': (0.15175, -0.00015, 0.0),
+            'right': (0.136620544716321, -0.0585145714615297, -0.523598775598294),
+        }
         self.vision_seen = False
 
         self.tape_x = {'left': None, 'mid': None, 'right': None}
@@ -69,17 +83,43 @@ class LaneFollowerNode(Node):
         self.change_start = 0.0
         self.last_change_end = -1e9
         self.confirm_count = 0
+        self.last_lane_time = -1e9
+        self.last_twist = Twist()
 
-        self.subscription = self.create_subscription(Image, self.camera_topic, self.image_callback, 10)
-        if self.use_fusion or self.obstacle_sensor == 'lidar':
-            self.scan_sub = self.create_subscription(
-                LaserScan, self.scan_topic, self.scan_callback, qos_profile_sensor_data
+        if int(self.num_track_lines) != 3:
+            self.get_logger().warn(
+                'Lane changes require three track lines; the robot will stop or slow '
+                'for obstacles instead.'
             )
+
+        self.subscription = self.create_subscription(
+            Image, self.camera_topic, self.image_callback, 10
+        )
+        self.ultrasonic_subscriptions = [
+            self.create_subscription(
+                Range, topic, lambda msg, key=key: self.ultrasonic_callback(key, msg),
+                qos_profile_sensor_data,
+            )
+            for key, topic in (
+                ('left', self.ultrasonic_left_topic),
+                ('center', self.ultrasonic_center_topic),
+                ('right', self.ultrasonic_right_topic),
+            )
+        ]
+        self.tof_subscription = self.create_subscription(
+            LaserScan,
+            self.tof_scan_topic,
+            self.tof_callback,
+            qos_profile_sensor_data,
+        )
         self.publisher = self.create_publisher(Twist, self.cmd_vel_topic, 10)
         self.debug_pub = self.create_publisher(Image, '/camera/lane_debug', 10)
 
         self.bridge = CvBridge()
-        mode = 'camera detects + lidar measures' if self.use_fusion else f'{self.obstacle_sensor} only'
+        mode = (
+            'camera detects + ultrasonic and ToF measure'
+            if self.use_fusion else f'{self.obstacle_sensor} only'
+        )
         # >>> CHANGED: "task {self.task}" removed from the log message
         self.get_logger().info(
             f'Lane Follower Node Initialized (track_lines={self.num_track_lines}, '
@@ -89,45 +129,66 @@ class LaneFollowerNode(Node):
     def now_sec(self):
         return self.get_clock().now().nanoseconds / 1e9
 
-    def scan_callback(self, msg):
-        ranges = np.array(msg.ranges, dtype=float)
-        angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment + self.lidar_angle_offset
-        min_r = max(msg.range_min, self.lidar_min_range)
-        valid = np.isfinite(ranges) & (ranges > min_r) & (ranges < msg.range_max)
+    def ultrasonic_callback(self, sensor, msg):
+        value = float(msg.range)
+        if np.isfinite(value) and msg.min_range <= value < msg.max_range:
+            self.ultrasonic_ranges[sensor] = value
+        else:
+            self.ultrasonic_ranges[sensor] = None
+        self.ultrasonic_times[sensor] = self.now_sec()
 
-        self.scan_time = self.now_sec()
+        distance = self.current_ultrasonic_distance()
 
-        if not np.any(valid):
-            self.lidar_distance = float('inf')
-            self.obstacle_detected = False
-            return
-
-        r = ranges[valid]
-        a = angles[valid]
-        x = r * np.cos(a)
-        y = r * np.sin(a)
-
-        in_lane = (x > 0.0) & (np.abs(y) <= self.obstacle_half_width)
-        self.lidar_distance = float(np.min(x[in_lane])) if np.any(in_lane) else float('inf')
-        self.obstacle_detected = self.lidar_distance <= self.obstacle_dist
-
-        if self.lidar_debug:
-            i = int(np.argmin(r))
+        if self.ultrasonic_debug:
             self.get_logger().info(
-                f'LiDAR nearest: {r[i]:.2f} m at {np.degrees(a[i]):.0f} deg | '
-                f'distance ahead in lane: {self.lidar_distance:.2f} m | vision sees obstacle: {self.vision_seen}',
+                f'Ultrasonic ahead distance: {distance:.2f} m | '
+                f'ToF: {self.current_tof_distance():.2f} m | '
+                f'vision sees obstacle: {self.vision_seen}',
                 throttle_duration_sec=1.0
             )
 
-    def current_lidar_distance(self):
-        if self.now_sec() - self.scan_time > 0.5:
+    def tof_callback(self, msg):
+        valid_ranges = [
+            float(value)
+            for value in msg.ranges
+            if np.isfinite(value) and msg.range_min <= value < msg.range_max
+        ]
+        if valid_ranges:
+            self.tof_distance = self.tof_sensor_x_offset + min(valid_ranges)
+        else:
+            self.tof_distance = float('inf')
+        self.tof_time = self.now_sec()
+
+    def current_ultrasonic_distance(self):
+        projected = []
+        now = self.now_sec()
+        for key, reading in self.ultrasonic_ranges.items():
+            if (reading is None
+                    or now - self.ultrasonic_times[key] > self.ultrasonic_timeout):
+                continue
+            mount_x, mount_y, angle = self.ultrasonic_mounts[key]
+            angle += self.ultrasonic_angle_offset
+            x = mount_x + reading * np.cos(angle)
+            y = mount_y + reading * np.sin(angle)
+            if x > 0.0 and abs(y) <= self.obstacle_half_width:
+                projected.append(x)
+
+        return min(projected, default=float('inf'))
+
+    def current_tof_distance(self):
+        if self.now_sec() - self.tof_time > self.tof_timeout:
             return float('inf')
-        return self.lidar_distance
+        return self.tof_distance
+
+    def current_obstacle_distance(self):
+        return min(self.current_ultrasonic_distance(), self.current_tof_distance())
 
     def find_vision_obstacle(self, frame, cx, roi_mask):
         height, width = frame.shape[:2]
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        obs = ((hsv[:, :, 1] > self.sat_thresh) & (hsv[:, :, 2] > self.val_thresh)).astype(np.uint8) * 255
+        saturated = hsv[:, :, 1] > self.sat_thresh
+        bright = hsv[:, :, 2] > self.val_thresh
+        obs = (saturated & bright).astype(np.uint8) * 255
         obs = cv2.bitwise_and(obs, roi_mask)
 
         band = np.zeros_like(obs)
@@ -152,6 +213,7 @@ class LaneFollowerNode(Node):
     def is_obstacle_ahead(self, frame, cx, roi_mask):
         height, width = frame.shape[:2]
         self.vision_seen = False
+        distance = self.current_obstacle_distance()
 
         if self.use_fusion:
             bottom = self.find_vision_obstacle(frame, cx, roi_mask)
@@ -159,21 +221,21 @@ class LaneFollowerNode(Node):
             cv2.line(frame, (0, near_row), (width, near_row), (255, 0, 0), 1)
             self.vision_seen = bottom is not None and bottom >= near_row
 
-            dist = self.current_lidar_distance()
-            dist_txt = f'{dist:.2f} m' if np.isfinite(dist) else '--'
+            dist_txt = f'{distance:.2f} m' if np.isfinite(distance) else '--'
             cv2.putText(
                 frame,
-                f'Vision: {"OBSTACLE" if self.vision_seen else "clear"}  LiDAR: {dist_txt}',
+                f'Vision: {"OBSTACLE" if self.vision_seen else "clear"}  Range: {dist_txt}',
                 (10, 20),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.5,
                 (0, 255, 255),
                 1
             )
-            return self.vision_seen and dist <= self.obstacle_dist
+            range_hit = distance <= self.obstacle_dist
+            return range_hit and (self.vision_seen or not self.fusion_require_vision)
 
-        if self.obstacle_sensor == 'lidar':
-            return self.obstacle_detected
+        if self.obstacle_sensor == 'ultrasonic':
+            return distance <= self.obstacle_dist
 
         trigger_row = int(self.obstacle_trigger_y * height)
         cv2.line(frame, (0, trigger_row), (width, trigger_row), (255, 0, 0), 1)
@@ -289,7 +351,10 @@ class LaneFollowerNode(Node):
 
     # >>> NEW: helper replaces the hard-coded "obstacles_passed < 2" check
     def can_change_lane(self):
-        return self.max_lane_changes < 0 or self.obstacles_passed < self.max_lane_changes
+        return (
+            int(self.num_track_lines) == 3
+            and (self.max_lane_changes < 0 or self.obstacles_passed < self.max_lane_changes)
+        )
 
     def image_callback(self, msg):
         try:
@@ -313,6 +378,7 @@ class LaneFollowerNode(Node):
         lane_mask = cv2.bitwise_and(mask, roi_mask)
 
         twist = Twist()
+        now = self.now_sec()
         cx, cy = self.select_lane_target(lane_mask)
 
         for side, col in (('left', (0, 255, 255)), ('mid', (0, 255, 0)), ('right', (255, 255, 0))):
@@ -323,7 +389,8 @@ class LaneFollowerNode(Node):
         # >>> CHANGED: status overlay is always drawn (was: only if self.task == 2)
         cv2.putText(
             frame,
-            f'lane: {self.lane}{" (CHANGING)" if self.changing else ""}  passed: {self.obstacles_passed}',
+            f'lane: {self.lane}{" (CHANGING)" if self.changing else ""}  '
+            f'passed: {self.obstacles_passed}',
             (10, 40),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
@@ -332,6 +399,7 @@ class LaneFollowerNode(Node):
         )
 
         if cx is not None:
+            self.last_lane_time = now
             cv2.circle(frame, (int(np.clip(cx, 0, width - 1)), int(cy)), 10, (0, 0, 255), -1)
 
             image_center = width // 2
@@ -343,7 +411,6 @@ class LaneFollowerNode(Node):
 
             # >>> CHANGED: removed "if self.task == 2:" wrapper. Obstacle logic always runs;
             # >>> normal lane following continues until an obstacle is detected, then it acts.
-            now = self.now_sec()
             self.vision_seen = False
 
             if self.changing:
@@ -372,7 +439,7 @@ class LaneFollowerNode(Node):
 
                 if self.confirm_count >= self.obstacle_confirm_frames:
                     # >>> Obstacle confirmed -> TAKE ACTION (switch lane)
-                    dist = self.current_lidar_distance()
+                    dist = self.current_obstacle_distance()
                     self.obstacles_passed += 1
                     self.lane = 'left' if self.lane == 'right' else 'right'
                     self.changing = True
@@ -384,20 +451,41 @@ class LaneFollowerNode(Node):
                     new_cx = self.compute_lane_center_x()
                     error = image_center - new_cx
                     self.get_logger().info(
-                        f'Obstacle {self.obstacles_passed} confirmed (vision + lidar {dist:.2f} m)! '
-                        f'Switching to {self.lane} lane (target center x={new_cx:.0f}px, gap={self.lane_gap:.0f}px).'
+                        f'Obstacle {self.obstacles_passed} confirmed '
+                        f'(vision + range sensors {dist:.2f} m)! '
+                        f'Switching to {self.lane} lane '
+                        f'(target center x={new_cx:.0f}px, '
+                        f'gap={self.lane_gap:.0f}px).'
                     )
                 elif (self.use_fusion and self.vision_seen
-                      and self.current_lidar_distance() <= self.obstacle_slow_dist):
+                      and self.current_obstacle_distance() <= self.obstacle_slow_dist):
                     # Obstacle approaching but not yet confirmed -> just slow down
                     speed = self.lane_change_speed
+            else:
+                # Do not continue into a close obstacle when lane changing is unavailable.
+                distance = self.current_obstacle_distance()
+                if distance <= self.obstacle_dist:
+                    speed = self.blocked_speed
+                    self.get_logger().warn(
+                        f'Obstacle at {distance:.2f} m and lane changing is unavailable; '
+                        f'setting speed to {speed:.2f} m/s.',
+                        throttle_duration_sec=1.0
+                    )
+                elif distance <= self.obstacle_slow_dist:
+                    speed = min(speed, self.lane_change_speed)
 
             twist.linear.x = speed
             twist.angular.z = float(np.clip(gain * error, -self.max_angular, self.max_angular))
+            self.last_twist = twist
+        elif now - self.last_lane_time < self.lost_lane_hold:
+            twist = self.last_twist
         else:
             twist.linear.x = 0.0
             twist.angular.z = 0.0
-            self.get_logger().warn('No lane detected! Stopping.')
+            self.get_logger().warn(
+                'No lane detected! Stopping.',
+                throttle_duration_sec=1.0
+            )
 
         self.publisher.publish(twist)
 

@@ -99,13 +99,6 @@
             <ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse><specular>0 0 0 1</specular>
           </material>
         </visual>
-        <visual name='lane_third_horizontal'>
-          <pose>0 0.6 0.001 0 0 0</pose>
-          <geometry><box><size>9.0 0.08 0.002</size></box></geometry>
-          <material>
-            <ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse><specular>0 0 0 1</specular>
-          </material>
-        </visual>
 
         
       </link>
@@ -151,13 +144,7 @@
             <ambient>0.55 0.58 0.62 1</ambient><diffuse>0.55 0.58 0.62 1</diffuse><specular>0.2 0.2 0.2 1</specular>
           </material>
         </visual>
-        <visual name='west_wall'>
-          <pose>-5 0 1.5 0 0 0</pose>
-          <geometry><box><size>0.1 15 3</size></box></geometry>
-          <material>
-            <ambient>0.55 0.58 0.62 1</ambient><diffuse>0.55 0.58 0.62 1</diffuse><specular>0.2 0.2 0.2 1</specular>
-          </material>
-        </visual>
+        
       </link>
     </model>
 

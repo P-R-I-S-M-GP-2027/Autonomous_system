@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Autonomous System dashboard: camera, LiDAR, odometry, cmd_vel, task launcher.
+"""Autonomous System dashboard: camera, ultrasonic ranges, odometry, cmd_vel, task launcher.
 
 Run from a terminal where ROS 2 and your workspace are sourced, so that the
 `ros2 launch` child process inherits the same environment.
@@ -13,20 +13,27 @@ import threading
 import time
 import tkinter as tk
 from collections import deque
+from pathlib import Path
 from tkinter import ttk
 
+from ament_index_python.packages import get_package_share_directory
 import cv2
 import numpy as np
 import rclpy
+import yaml
 from cv_bridge import CvBridge
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, LaserScan
+from sensor_msgs.msg import Image, LaserScan, Range
 
 # ----------------------------------------------------------------- config ---
 PACKAGE = 'autonomous_bringup'
+CONFIG_PATH = Path(get_package_share_directory(PACKAGE)) / 'config' / 'config.yaml'
+with CONFIG_PATH.open(encoding='utf-8') as config_file:
+    LANE_PARAMS = yaml.safe_load(config_file)['lane_follower_node']['ros__parameters']
+
 TASKS = {
     'Task 1 - Lane following': {
         'launch': 'shellcar_gazebo_task1.launch.py',
@@ -39,14 +46,30 @@ TASKS = {
 }
 TOPICS = {
     'odom': '/odom',
-    'scan': '/scan',
-    'camera': '/camera/image_raw',
+    'ultrasonic': {
+        'left': LANE_PARAMS['ultrasonic_left_topic'],
+        'center': LANE_PARAMS['ultrasonic_center_topic'],
+        'right': LANE_PARAMS['ultrasonic_right_topic'],
+    },
+    'tof': LANE_PARAMS['tof_scan_topic'],
+    'camera': LANE_PARAMS['camera_topic'],
     'debug': '/camera/lane_debug',
-    'cmd': '/cmd_vel',
+    'cmd': LANE_PARAMS['cmd_vel_topic'],
 }
-OBSTACLE_DIST = 0.45      # m, same as the lane follower node
-CORRIDOR_HALF = 0.15      # m, half width of the "ahead" corridor
-LIDAR_RANGE = 3.0         # m, radius shown in the LiDAR view
+OBSTACLE_DIST = float(LANE_PARAMS['obstacle_dist'])
+OBSTACLE_SLOW_DIST = float(LANE_PARAMS['obstacle_slow_dist'])
+EMERGENCY_STOP_DIST = float(LANE_PARAMS.get('emergency_stop_dist', 0.30))
+CORRIDOR_HALF = float(LANE_PARAMS['obstacle_half_width'])
+ULTRASONIC_ANGLE_OFFSET = float(LANE_PARAMS['ultrasonic_angle_offset'])
+ULTRASONIC_TIMEOUT = float(LANE_PARAMS['ultrasonic_timeout'])
+TOF_TIMEOUT = float(LANE_PARAMS['tof_timeout'])
+TOF_SENSOR_X_OFFSET = float(LANE_PARAMS['tof_sensor_x_offset'])
+ULTRASONIC_RANGE = max(2.0, OBSTACLE_SLOW_DIST)
+ULTRASONIC_MOUNTS = {
+    'left': (0.13749, 0.059015, 0.5236),
+    'center': (0.15175, -0.00015, 0.0),
+    'right': (0.136620544716321, -0.0585145714615297, -0.523598775598294),
+}
 LEFTOVERS = ('gzserver', 'gzclient', 'gz sim', 'ruby.*gz')  # Gazebo leftovers
 
 BG, PANEL, FG, MUTED = '#14171c', '#1d2128', '#e6e9ee', '#8b94a3'
@@ -62,11 +85,16 @@ class Shared:
         self.odom = (0.0, 0.0, 0.0, 0.0, 0.0)  # x, y, yaw_deg, v, w
         self.path = deque(maxlen=3000)
         self.scan_xy = np.empty((0, 2))
+        self.ultrasonic_ranges = {key: None for key in TOPICS['ultrasonic']}
+        self.ultrasonic_fov = {key: 0.0 for key in TOPICS['ultrasonic']}
+        self.ultrasonic_seen = {key: 0.0 for key in TOPICS['ultrasonic']}
+        self.tof_points = np.empty((0, 2))
+        self.tof_seen = 0.0
         self.nearest = math.inf
         self.ahead = math.inf
         self.cmd = (0.0, 0.0)
         self.frames = {'raw': (None, 0), 'debug': (None, 0)}
-        self.counts = {k: 0 for k in ('odom', 'scan', 'camera', 'debug', 'cmd')}
+        self.counts = {k: 0 for k in ('odom', 'scan', 'tof', 'camera', 'debug', 'cmd')}
         self.seen = {k: 0.0 for k in self.counts}
 
     def touch(self, key):
@@ -75,12 +103,39 @@ class Shared:
 
     def snapshot(self):
         with self.lock:
+            self.recompute_ranges()
             return {
                 'odom': self.odom, 'path': list(self.path), 'scan_xy': self.scan_xy,
                 'nearest': self.nearest, 'ahead': self.ahead, 'cmd': self.cmd,
                 'frames': dict(self.frames), 'counts': dict(self.counts),
                 'seen': dict(self.seen),
             }
+
+    def recompute_ranges(self):
+        now = time.monotonic()
+        points = []
+        distances = []
+        for key, reading in self.ultrasonic_ranges.items():
+            if reading is None or now - self.ultrasonic_seen[key] > ULTRASONIC_TIMEOUT:
+                continue
+            mount_x, mount_y, mount_angle = ULTRASONIC_MOUNTS[key]
+            angle = mount_angle + ULTRASONIC_ANGLE_OFFSET
+            half_fov = 0.5 * self.ultrasonic_fov[key]
+            angle = math.copysign(max(0.0, abs(angle) - half_fov), angle)
+            x = mount_x + reading * math.cos(angle)
+            y = mount_y + reading * math.sin(angle)
+            points.append((x, y))
+            distances.append(reading)
+
+        if now - self.tof_seen <= TOF_TIMEOUT:
+            points.extend(self.tof_points.tolist())
+            distances.extend(np.hypot(self.tof_points[:, 0], self.tof_points[:, 1]).tolist())
+
+        xy = np.asarray(points, dtype=float).reshape((-1, 2))
+        ahead = xy[(xy[:, 0] > 0) & (np.abs(xy[:, 1]) <= CORRIDOR_HALF)] if len(xy) else xy
+        self.scan_xy = xy
+        self.nearest = min(distances, default=math.inf)
+        self.ahead = float(ahead[:, 0].min()) if len(ahead) else math.inf
 
     def clear_path(self):
         with self.lock:
@@ -94,7 +149,13 @@ class TelemetryNode(Node):
         self.bridge = CvBridge()
         q = qos_profile_sensor_data  # best-effort: matches reliable and best-effort publishers
         self.create_subscription(Odometry, TOPICS['odom'], self.on_odom, q)
-        self.create_subscription(LaserScan, TOPICS['scan'], self.on_scan, q)
+        self.ultrasonic_subscriptions = [
+            self.create_subscription(
+                Range, topic, lambda msg, key=key: self.on_range(key, msg), q
+            )
+            for key, topic in TOPICS['ultrasonic'].items()
+        ]
+        self.create_subscription(LaserScan, TOPICS['tof'], self.on_tof, q)
         self.create_subscription(Image, TOPICS['camera'], lambda m: self.on_image(m, 'raw', 'camera'), q)
         self.create_subscription(Image, TOPICS['debug'], lambda m: self.on_image(m, 'debug', 'debug'), q)
         self.create_subscription(Twist, TOPICS['cmd'], self.on_cmd, 10)
@@ -109,18 +170,36 @@ class TelemetryNode(Node):
             self.s.path.append((p.x, p.y))
             self.s.touch('odom')
 
-    def on_scan(self, msg):
-        r = np.asarray(msg.ranges, dtype=float)
-        a = msg.angle_min + np.arange(len(r)) * msg.angle_increment
-        ok = np.isfinite(r) & (r > max(msg.range_min, 0.0)) & (r < msg.range_max)
-        r, a = r[ok], a[ok]
-        xy = np.column_stack((r * np.cos(a), r * np.sin(a))) if len(r) else np.empty((0, 2))
-        ahead = xy[(xy[:, 0] > 0) & (np.abs(xy[:, 1]) <= CORRIDOR_HALF)] if len(xy) else xy
+    def on_range(self, sensor, msg):
+        value = float(msg.range)
+        if value == -math.inf or (math.isfinite(value) and value < msg.min_range):
+            value = float(msg.min_range)
+        valid = math.isfinite(value) and value < msg.max_range
         with self.s.lock:
-            self.s.scan_xy = xy
-            self.s.nearest = float(r.min()) if len(r) else math.inf
-            self.s.ahead = float(ahead[:, 0].min()) if len(ahead) else math.inf
+            self.s.ultrasonic_ranges[sensor] = value if valid else None
+            self.s.ultrasonic_fov[sensor] = float(msg.field_of_view)
+            self.s.ultrasonic_seen[sensor] = time.monotonic()
+            self.s.recompute_ranges()
             self.s.touch('scan')
+
+    def on_tof(self, msg):
+        points = []
+        for i, reading in enumerate(msg.ranges):
+            distance = float(reading)
+            if distance == -math.inf:
+                distance = float(msg.range_min)
+            if not (math.isfinite(distance) and msg.range_min <= distance < msg.range_max):
+                continue
+            angle = msg.angle_min + i * msg.angle_increment
+            x = TOF_SENSOR_X_OFFSET + distance * math.cos(angle)
+            y = distance * math.sin(angle)
+            if x > 0:
+                points.append((x, y))
+        with self.s.lock:
+            self.s.tof_points = np.asarray(points, dtype=float).reshape((-1, 2))
+            self.s.tof_seen = time.monotonic()
+            self.s.recompute_ranges()
+            self.s.touch('tof')
 
     def on_image(self, msg, slot, counter):
         try:
@@ -300,14 +379,15 @@ class AutonomousUI:
         self.log.tag_configure('warn', foreground=WARN)
         self.log.tag_configure('ui', foreground=ACCENT)
 
-        # right: lidar, path, distance chart, topic health
+        # right: fused range data, path, distance chart, topic health
         right = ttk.Frame(r, padding=(6, 4, 16, 12))
         right.grid(row=3, column=1, sticky='nsew')
         right.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=3)
         right.rowconfigure(3, weight=3)
         right.rowconfigure(5, weight=2)
-        ttk.Label(right, text='LiDAR (top view, forward = up)', font=('TkDefaultFont', 11, 'bold')).grid(row=0, column=0, sticky='w')
+        ttk.Label(right, text='Fused ranges: ultrasonics + ToF (forward = up)',
+              font=('TkDefaultFont', 11, 'bold')).grid(row=0, column=0, sticky='w')
         self.lidar = tk.Canvas(right, bg=PANEL, highlightthickness=0)
         self.lidar.grid(row=1, column=0, sticky='nsew', pady=(4, 8))
         ttk.Label(right, text='Odometry path', font=('TkDefaultFont', 11, 'bold')).grid(row=2, column=0, sticky='w')
@@ -432,7 +512,8 @@ class AutonomousUI:
         elif not math.isfinite(d):
             self.c_obs.configure(text='clear', foreground=OK)
         else:
-            self.c_obs.configure(text=f'{d:.2f} m', foreground=BAD if d <= OBSTACLE_DIST else WARN if d < 0.8 else OK)
+            color = BAD if d <= OBSTACLE_DIST else WARN if d < OBSTACLE_SLOW_DIST else OK
+            self.c_obs.configure(text=f'{d:.2f} m', foreground=color)
         hit = math.isfinite(d) and d <= OBSTACLE_DIST
         if hit and not self.prev_hit:
             self.events += 1
@@ -442,7 +523,10 @@ class AutonomousUI:
 
     def update_health(self, snap, now):
         parts = []
-        for k, label in (('odom', 'odom'), ('scan', 'scan'), ('camera', 'cam'), ('debug', 'dbg'), ('cmd', 'cmd')):
+        for k, label in (
+            ('odom', 'odom'), ('scan', 'ultra'), ('tof', 'ToF'),
+            ('camera', 'cam'), ('debug', 'dbg'), ('cmd', 'cmd')
+        ):
             alive = now - snap['seen'][k] < 1.5 and snap['counts'][k] > 0
             parts.append(f'{label} {"OK " if alive else "-- "}{self.rates[k]:4.1f}Hz')
         self.health.configure(text='   '.join(parts))
@@ -497,27 +581,27 @@ class AutonomousUI:
         c.delete('all')
         w, h = c.winfo_width(), c.winfo_height()
         cx, cy = w / 2, h * 0.88
-        sc = min(cy - 8, w / 2 - 8) / LIDAR_RANGE
-        for m in range(1, int(LIDAR_RANGE) + 1):
+        sc = min(cy - 8, w / 2 - 8) / ULTRASONIC_RANGE
+        for m in range(1, int(ULTRASONIC_RANGE) + 1):
             c.create_oval(cx - m * sc, cy - m * sc, cx + m * sc, cy + m * sc, outline='#2b313b')
             c.create_text(cx + 4, cy - m * sc + 8, text=f'{m} m', fill=MUTED, anchor='w', font=('TkDefaultFont', 8))
-        c.create_line(cx, cy, cx, cy - LIDAR_RANGE * sc, fill='#2b313b')
-        c.create_line(cx - LIDAR_RANGE * sc, cy, cx + LIDAR_RANGE * sc, cy, fill='#2b313b')
+        c.create_line(cx, cy, cx, cy - ULTRASONIC_RANGE * sc, fill='#2b313b')
+        c.create_line(cx - ULTRASONIC_RANGE * sc, cy, cx + ULTRASONIC_RANGE * sc, cy, fill='#2b313b')
         d = snap['ahead']
         hit = math.isfinite(d) and d <= OBSTACLE_DIST
         c.create_rectangle(cx - CORRIDOR_HALF * sc, cy - OBSTACLE_DIST * sc, cx + CORRIDOR_HALF * sc, cy,
                            outline=BAD if hit else WARN, dash=(3, 3), fill='#3a1d1d' if hit else '')
         pts = snap['scan_xy']
         if len(pts):
-            pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= LIDAR_RANGE]
+            pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= ULTRASONIC_RANGE]
             for x, y in pts:
                 px, py = cx - y * sc, cy - x * sc
                 red = x > 0 and abs(y) <= CORRIDOR_HALF and x <= OBSTACLE_DIST
                 c.create_rectangle(px - 1, py - 1, px + 1, py + 1, outline='', fill=BAD if red else ACCENT)
         c.create_polygon(cx, cy - 12, cx - 8, cy + 6, cx + 8, cy + 6, fill=OK, outline='')
         n = snap['nearest']
-        c.create_text(8, 8, anchor='nw', fill=MUTED, font=('TkDefaultFont', 9),
-                      text=f'nearest {n:.2f} m' if math.isfinite(n) else 'no scan')
+        c.create_text(8, 8, anchor='nw', fill=MUTED, font=('TkFixedFont', 9),
+                  text=f'nearest sensor return {n:.2f} m' if math.isfinite(n) else 'no range returns')
 
     def draw_path(self, snap):
         c = self.pathc
@@ -555,11 +639,16 @@ class AutonomousUI:
         c = self.chart
         c.delete('all')
         w, h = c.winfo_width(), c.winfo_height()
-        top = 2.0  # m, chart ceiling
+        top = max(2.0, OBSTACLE_SLOW_DIST)  # m, chart ceiling
         yy = lambda d: h - 8 - min(d, top) / top * (h - 16)  # noqa: E731
         c.create_line(0, yy(OBSTACLE_DIST), w, yy(OBSTACLE_DIST), fill=BAD, dash=(4, 3))
         c.create_text(w - 4, yy(OBSTACLE_DIST) - 8, anchor='e', fill=BAD, text=f'{OBSTACLE_DIST} m trigger',
                       font=('TkDefaultFont', 8))
+        c.create_line(0, yy(OBSTACLE_SLOW_DIST), w, yy(OBSTACLE_SLOW_DIST), fill=WARN, dash=(3, 3))
+        c.create_text(w - 4, yy(OBSTACLE_SLOW_DIST) - 8, anchor='e', fill=WARN,
+                  text=f'{OBSTACLE_SLOW_DIST} m slow', font=('TkDefaultFont', 8))
+        c.create_line(0, yy(EMERGENCY_STOP_DIST), w, yy(EMERGENCY_STOP_DIST),
+                  fill='#ff7a7a', dash=(2, 3))
         n = self.dist_hist.maxlen
         seg = []
         for i, d in enumerate(self.dist_hist):

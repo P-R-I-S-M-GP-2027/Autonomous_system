@@ -28,17 +28,37 @@
   gz_type_name: "gz.msgs.Odometry"
   direction: GZ_TO_ROS
 
+- ros_topic_name: "/tof/scan"
+  gz_topic_name: "/tof/scan"
+  ros_type_name: "sensor_msgs/msg/LaserScan"
+  gz_type_name: "gz.msgs.LaserScan"
+  direction: GZ_TO_ROS
+
 - ros_topic_name: "/cmd_vel"
   gz_topic_name: "/cmd_vel"
   ros_type_name: "geometry_msgs/msg/Twist"
   gz_type_name: "gz.msgs.Twist"
   direction: ROS_TO_GZ
 
-- ros_topic_name: "/scan"
-  gz_topic_name: "/scan"
-  ros_type_name: "sensor_msgs/msg/LaserScan"
+- ros_topic_name: "/ultrasound/front_left"
+  gz_topic_name: "/ultrasound/front_left"
+  ros_type_name: "sensor_msgs/msg/Range"
   gz_type_name: "gz.msgs.LaserScan"
-  frame_id: "lidar_link"
+  frame_id: "ult1_Link"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/ultrasound/front"
+  gz_topic_name: "/ultrasound/front"
+  ros_type_name: "sensor_msgs/msg/Range"
+  gz_type_name: "gz.msgs.LaserScan"
+  frame_id: "ult2_Link"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/ultrasound/front_right"
+  gz_topic_name: "/ultrasound/front_right"
+  ros_type_name: "sensor_msgs/msg/Range"
+  gz_type_name: "gz.msgs.LaserScan"
+  frame_id: "ult3_Link"
   direction: GZ_TO_ROS  
 
 - ros_topic_name: "/camera/image_raw"
