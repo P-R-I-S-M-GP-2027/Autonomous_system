@@ -24,7 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'adaptive_controller = autonomous_nav.pure_pursuit_controller:main',
+            
             'lane_follower = autonomous_nav.lane_follower:main',
         ],
     },

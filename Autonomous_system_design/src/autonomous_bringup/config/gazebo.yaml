@@ -42,23 +42,20 @@
 
 - ros_topic_name: "/ultrasound/front_left"
   gz_topic_name: "/ultrasound/front_left"
-  ros_type_name: "sensor_msgs/msg/Range"
+  ros_type_name: "sensor_msgs/msg/LaserScan"
   gz_type_name: "gz.msgs.LaserScan"
-  frame_id: "ult1_Link"
   direction: GZ_TO_ROS
 
 - ros_topic_name: "/ultrasound/front"
   gz_topic_name: "/ultrasound/front"
-  ros_type_name: "sensor_msgs/msg/Range"
+  ros_type_name: "sensor_msgs/msg/LaserScan"
   gz_type_name: "gz.msgs.LaserScan"
-  frame_id: "ult2_Link"
   direction: GZ_TO_ROS
 
 - ros_topic_name: "/ultrasound/front_right"
   gz_topic_name: "/ultrasound/front_right"
-  ros_type_name: "sensor_msgs/msg/Range"
+  ros_type_name: "sensor_msgs/msg/LaserScan"
   gz_type_name: "gz.msgs.LaserScan"
-  frame_id: "ult3_Link"
   direction: GZ_TO_ROS  
 
 - ros_topic_name: "/camera/image_raw"

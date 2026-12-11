@@ -26,7 +26,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, LaserScan, Range
+from sensor_msgs.msg import Image, LaserScan
 
 # ----------------------------------------------------------------- config ---
 PACKAGE = 'autonomous_bringup'
@@ -85,8 +85,7 @@ class Shared:
         self.odom = (0.0, 0.0, 0.0, 0.0, 0.0)  # x, y, yaw_deg, v, w
         self.path = deque(maxlen=3000)
         self.scan_xy = np.empty((0, 2))
-        self.ultrasonic_ranges = {key: None for key in TOPICS['ultrasonic']}
-        self.ultrasonic_fov = {key: 0.0 for key in TOPICS['ultrasonic']}
+        self.ultrasonic_points = {key: [] for key in TOPICS['ultrasonic']}
         self.ultrasonic_seen = {key: 0.0 for key in TOPICS['ultrasonic']}
         self.tof_points = np.empty((0, 2))
         self.tof_seen = 0.0
@@ -115,17 +114,11 @@ class Shared:
         now = time.monotonic()
         points = []
         distances = []
-        for key, reading in self.ultrasonic_ranges.items():
-            if reading is None or now - self.ultrasonic_seen[key] > ULTRASONIC_TIMEOUT:
+        for key, sensor_points in self.ultrasonic_points.items():
+            if now - self.ultrasonic_seen[key] > ULTRASONIC_TIMEOUT:
                 continue
-            mount_x, mount_y, mount_angle = ULTRASONIC_MOUNTS[key]
-            angle = mount_angle + ULTRASONIC_ANGLE_OFFSET
-            half_fov = 0.5 * self.ultrasonic_fov[key]
-            angle = math.copysign(max(0.0, abs(angle) - half_fov), angle)
-            x = mount_x + reading * math.cos(angle)
-            y = mount_y + reading * math.sin(angle)
-            points.append((x, y))
-            distances.append(reading)
+            points.extend(sensor_points)
+            distances.extend(math.hypot(x, y) for x, y in sensor_points)
 
         if now - self.tof_seen <= TOF_TIMEOUT:
             points.extend(self.tof_points.tolist())
@@ -151,7 +144,7 @@ class TelemetryNode(Node):
         self.create_subscription(Odometry, TOPICS['odom'], self.on_odom, q)
         self.ultrasonic_subscriptions = [
             self.create_subscription(
-                Range, topic, lambda msg, key=key: self.on_range(key, msg), q
+                LaserScan, topic, lambda msg, key=key: self.on_ultrasonic_scan(key, msg), q
             )
             for key, topic in TOPICS['ultrasonic'].items()
         ]
@@ -170,14 +163,24 @@ class TelemetryNode(Node):
             self.s.path.append((p.x, p.y))
             self.s.touch('odom')
 
-    def on_range(self, sensor, msg):
-        value = float(msg.range)
-        if value == -math.inf or (math.isfinite(value) and value < msg.min_range):
-            value = float(msg.min_range)
-        valid = math.isfinite(value) and value < msg.max_range
+    def on_ultrasonic_scan(self, sensor, msg):
+        mount_x, mount_y, mount_angle = ULTRASONIC_MOUNTS[sensor]
+        mount_angle += ULTRASONIC_ANGLE_OFFSET
+        points = []
+        for index, value in enumerate(msg.ranges):
+            distance = float(value)
+            if distance == -math.inf:
+                distance = float(msg.range_min)
+            if not (math.isfinite(distance)
+                    and msg.range_min <= distance < msg.range_max):
+                continue
+            angle = mount_angle + msg.angle_min + index * msg.angle_increment
+            x = mount_x + distance * math.cos(angle)
+            y = mount_y + distance * math.sin(angle)
+            if x > 0:
+                points.append((x, y))
         with self.s.lock:
-            self.s.ultrasonic_ranges[sensor] = value if valid else None
-            self.s.ultrasonic_fov[sensor] = float(msg.field_of_view)
+            self.s.ultrasonic_points[sensor] = points
             self.s.ultrasonic_seen[sensor] = time.monotonic()
             self.s.recompute_ranges()
             self.s.touch('scan')

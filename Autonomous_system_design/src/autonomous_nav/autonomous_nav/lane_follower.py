@@ -5,7 +5,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, LaserScan, Range
+from sensor_msgs.msg import Image, LaserScan
 
 
 class LaneFollowerNode(Node):
@@ -20,39 +20,44 @@ class LaneFollowerNode(Node):
             'tof_scan_topic': '/tof/scan',
             'tof_sensor_x_offset': 0.15346,
             'cmd_vel_topic': '/cmd_vel',
-            # >>> REMOVED: 'task': 2,
             'num_track_lines': 2,
+            'lane_width_m': 0.40,
+            'px_per_meter': 625.0,
             'obstacle_sensor': 'ultrasonic',
-            # >>> NEW: replaces the hard-coded "< 2" check; set to -1 for unlimited avoidance
-            'max_lane_changes': 2,
-            'linear_speed': 0.5,
-            'lane_change_speed': 0.2,
+            'max_lane_changes': -1,
+            # >>> CHANGED: lower cruise & slowdown/lane-change speeds for smoother braking & turning
+            'linear_speed': 0.50,
+            'lane_change_speed': 0.10,
             'blocked_speed': 0.0,
-            'kp': 0.005,
+            'kp': 0.004,
+            'kd': 0.0015,
             'min_lane_area': 150,
-            'lane_done_px': 20,
+            'lane_done_px': 35,
             'obstacle_trigger_y': 0.75,
             'obstacle_min_area': 300,
-            'obstacle_band_px': 60,
+            'obstacle_band_px': 120,
             'sat_thresh': 80,
             'val_thresh': 40,
-            'obstacle_dist': 0.70,
-            'obstacle_half_width': 0.10,
+            # >>> CHANGED: larger trigger distance (1.45 m) and larger slowdown distance (2.20 m)
+            'obstacle_dist': 1.45,
+            'obstacle_half_width': 0.15,
             'start_lane': 'right',
-            'lane_change_kp': 0.008,
-            'lane_change_min_time': 0.8,
-            'lane_change_timeout': 6.0,
+            # >>> CHANGED: softer proportional gain + derivative damping + lower max_angular to prevent overshoot
+            'lane_change_kp': 0.007,
+            'lane_change_kd': 0.0025,
+            'lane_change_min_time': 1.0,
+            'lane_change_timeout': 1.0,
             'obstacle_confirm_frames': 2,
             'obstacle_cooldown': 2.0,
             'ultrasonic_angle_offset': 0.0,
             'ultrasonic_debug': True,
             'obstacle_fusion': True,
             'fusion_require_vision': True,
-            'vision_near_y': 0.5,
-            'obstacle_slow_dist': 0.8,
+            'vision_near_y': 0.35,
+            'obstacle_slow_dist': 2.20,
             'lane_gap_px': 250,
             'min_lane_gap_px': 80,
-            'max_angular': 1.2,
+            'max_angular': 0.35,
             'lost_lane_hold': 0.3,
             'ultrasonic_timeout': 0.5,
             'tof_timeout': 0.5,
@@ -62,7 +67,7 @@ class LaneFollowerNode(Node):
             setattr(self, name, self.get_parameter(name).value)
 
         self.use_fusion = bool(self.obstacle_fusion)
-        self.ultrasonic_ranges = {'left': None, 'center': None, 'right': None}
+        self.ultrasonic_points = {'left': [], 'center': [], 'right': []}
         self.ultrasonic_times = {'left': -1e9, 'center': -1e9, 'right': -1e9}
         self.tof_distance = float('inf')
         self.tof_time = -1e9
@@ -73,8 +78,12 @@ class LaneFollowerNode(Node):
         }
         self.vision_seen = False
 
-        self.tape_x = {'left': None, 'mid': None, 'right': None}
-        self.lane_gap = float(self.lane_gap_px)
+        self.lane_lines = {'left': None, 'right': None}
+        self.lane_gap = float(self.lane_width_m) * float(self.px_per_meter)
+        self.change_target_cx = None
+        # >>> NEW: track previous error & timestamp for smooth PD damping
+        self.prev_error = None
+        self.prev_error_time = None
 
         start = str(self.start_lane).lower()
         self.lane = start if start in ('right', 'left') else 'right'
@@ -86,18 +95,12 @@ class LaneFollowerNode(Node):
         self.last_lane_time = -1e9
         self.last_twist = Twist()
 
-        if int(self.num_track_lines) != 3:
-            self.get_logger().warn(
-                'Lane changes require three track lines; the robot will stop or slow '
-                'for obstacles instead.'
-            )
-
         self.subscription = self.create_subscription(
             Image, self.camera_topic, self.image_callback, 10
         )
         self.ultrasonic_subscriptions = [
             self.create_subscription(
-                Range, topic, lambda msg, key=key: self.ultrasonic_callback(key, msg),
+                LaserScan, topic, lambda msg, key=key: self.ultrasonic_callback(key, msg),
                 qos_profile_sensor_data,
             )
             for key, topic in (
@@ -120,21 +123,36 @@ class LaneFollowerNode(Node):
             'camera detects + ultrasonic and ToF measure'
             if self.use_fusion else f'{self.obstacle_sensor} only'
         )
-        # >>> CHANGED: "task {self.task}" removed from the log message
         self.get_logger().info(
-            f'Lane Follower Node Initialized (track_lines={self.num_track_lines}, '
+            f'Lane Follower Node Initialized (2 lines/lane, '
+            f'lane_width={float(self.lane_width_m)*100:.0f}cm, '
             f'obstacle mode: {mode}, start lane: {self.lane}). Awaiting camera feed...'
         )
+
+    def expected_gap_px(self):
+        return float(self.lane_width_m) * float(self.px_per_meter)
 
     def now_sec(self):
         return self.get_clock().now().nanoseconds / 1e9
 
     def ultrasonic_callback(self, sensor, msg):
-        value = float(msg.range)
-        if np.isfinite(value) and msg.min_range <= value < msg.max_range:
-            self.ultrasonic_ranges[sensor] = value
-        else:
-            self.ultrasonic_ranges[sensor] = None
+        mount_x, mount_y, mount_angle = self.ultrasonic_mounts[sensor]
+        mount_angle += self.ultrasonic_angle_offset
+        points = []
+        for index, value in enumerate(msg.ranges):
+            distance = float(value)
+            if distance == float('-inf'):
+                distance = float(msg.range_min)
+            if not (np.isfinite(distance)
+                    and msg.range_min <= distance < msg.range_max):
+                continue
+            angle = mount_angle + msg.angle_min + index * msg.angle_increment
+            x = mount_x + distance * np.cos(angle)
+            y = mount_y + distance * np.sin(angle)
+            if x > 0.0 and abs(y) <= self.obstacle_half_width:
+                points.append((x, y))
+
+        self.ultrasonic_points[sensor] = points
         self.ultrasonic_times[sensor] = self.now_sec()
 
         distance = self.current_ultrasonic_distance()
@@ -162,16 +180,10 @@ class LaneFollowerNode(Node):
     def current_ultrasonic_distance(self):
         projected = []
         now = self.now_sec()
-        for key, reading in self.ultrasonic_ranges.items():
-            if (reading is None
-                    or now - self.ultrasonic_times[key] > self.ultrasonic_timeout):
+        for key, points in self.ultrasonic_points.items():
+            if now - self.ultrasonic_times[key] > self.ultrasonic_timeout:
                 continue
-            mount_x, mount_y, angle = self.ultrasonic_mounts[key]
-            angle += self.ultrasonic_angle_offset
-            x = mount_x + reading * np.cos(angle)
-            y = mount_y + reading * np.sin(angle)
-            if x > 0.0 and abs(y) <= self.obstacle_half_width:
-                projected.append(x)
+            projected.extend(x for x, _ in points)
 
         return min(projected, default=float('inf'))
 
@@ -243,12 +255,11 @@ class LaneFollowerNode(Node):
         return bottom is not None and bottom >= trigger_row
 
     def compute_lane_center_x(self):
-        t = self.tape_x
-        if int(self.num_track_lines) == 3:
-            if self.lane == 'left':
-                return 0.5 * (t['left'] + t['mid'])
-            return 0.5 * (t['mid'] + t['right'])
-        return 0.5 * (t['left'] + t['right'])
+        left_x = self.lane_lines['left']
+        right_x = self.lane_lines['right']
+        if left_x is not None and right_x is not None:
+            return 0.5 * (left_x + right_x)
+        return None
 
     def select_lane_target(self, lane_mask):
         height, width = lane_mask.shape[:2]
@@ -259,6 +270,7 @@ class LaneFollowerNode(Node):
             if stats[i, cv2.CC_STAT_AREA] >= self.min_lane_area
         ]
         if not raw_blobs:
+            self.lane_lines = {'left': None, 'right': None}
             return None, None
 
         raw_blobs.sort(key=lambda b: b[0])
@@ -272,88 +284,53 @@ class LaneFollowerNode(Node):
                 lines[-1][1] = (lines[-1][1] * cnt + by) / (cnt + 1)
                 lines[-1][2] = cnt + 1
 
-        t = self.tape_x
+        target_gap = self.expected_gap_px()
 
-        if int(self.num_track_lines) == 2:
-            if len(lines) >= 2:
-                left_b, right_b = lines[0], lines[-1]
-                gap = right_b[0] - left_b[0]
-                self.lane_gap = 0.8 * self.lane_gap + 0.2 * gap
-                t['left'], t['right'] = left_b[0], right_b[0]
-                cy = 0.5 * (left_b[1] + right_b[1])
+        if len(lines) >= 2:
+            if len(lines) > 2 and self.lane_lines['left'] is not None and self.lane_lines['right'] is not None:
+                best_pair = min(
+                    (lines[i:i + 2] for i in range(len(lines) - 1)),
+                    key=lambda pair: (
+                        abs(pair[0][0] - self.lane_lines['left'])
+                        + abs(pair[1][0] - self.lane_lines['right'])
+                    ),
+                )
+                l_b, r_b = best_pair[0], best_pair[1]
             else:
-                bx, by, _ = lines[0]
-                if t['left'] is None or t['right'] is None:
-                    who = 'right' if bx > (width / 2.0) else 'left'
-                else:
-                    who = 'left' if abs(bx - t['left']) < abs(bx - t['right']) else 'right'
+                l_b, r_b = lines[0], lines[-1]
 
-                if who == 'right':
-                    t['right'] = bx
-                    t['left'] = bx - self.lane_gap
-                else:
-                    t['left'] = bx
-                    t['right'] = bx + self.lane_gap
-                cy = by
-
-            cx = self.compute_lane_center_x()
-            return int(cx), int(cy)
-
-        if len(lines) >= 3:
-            l_x, m_x, r_x = lines[0][0], lines[1][0], lines[2][0]
-            gap = 0.5 * ((m_x - l_x) + (r_x - m_x))
-            self.lane_gap = 0.8 * self.lane_gap + 0.2 * gap
-            t['left'], t['mid'], t['right'] = l_x, m_x, r_x
-            cy = sum(b[1] for b in lines[:3]) / 3.0
-        elif len(lines) == 2:
-            b0_x, b1_x = lines[0][0], lines[1][0]
-            gap = b1_x - b0_x
-            self.lane_gap = 0.8 * self.lane_gap + 0.2 * gap
-            cy = 0.5 * (lines[0][1] + lines[1][1])
-
-            if all(t[k] is not None for k in ('left', 'mid', 'right')):
-                err_lm = abs(b0_x - t['left']) + abs(b1_x - t['mid'])
-                err_mr = abs(b0_x - t['mid']) + abs(b1_x - t['right'])
-                pair = 'lm' if err_lm <= err_mr else 'mr'
-            else:
-                pair = 'mr' if self.lane == 'right' else 'lm'
-
-            if pair == 'mr':
-                t['mid'], t['right'] = b0_x, b1_x
-                t['left'] = b0_x - self.lane_gap
-            else:
-                t['left'], t['mid'] = b0_x, b1_x
-                t['right'] = b1_x + self.lane_gap
+            measured_gap = max(1.0, r_b[0] - l_b[0])
+            blended_gap = 0.5 * (measured_gap + target_gap)
+            self.lane_gap = 0.8 * self.lane_gap + 0.2 * blended_gap
+            self.lane_lines['left'] = l_b[0]
+            self.lane_lines['right'] = r_b[0]
+            cy = 0.5 * (l_b[1] + r_b[1])
         else:
             bx, by, _ = lines[0]
+            self.lane_gap = 0.8 * self.lane_gap + 0.2 * target_gap
             cy = by
-            candidates = {k: v for k, v in t.items() if v is not None}
-            if not candidates:
-                who = 'right' if (self.lane == 'right' and bx > width / 2.0) else 'mid'
+            if self.lane_lines['left'] is not None and self.lane_lines['right'] is not None:
+                if abs(bx - self.lane_lines['left']) < abs(bx - self.lane_lines['right']):
+                    self.lane_lines['left'] = bx
+                    self.lane_lines['right'] = bx + self.lane_gap
+                else:
+                    self.lane_lines['right'] = bx
+                    self.lane_lines['left'] = bx - self.lane_gap
+            elif bx < width / 2.0:
+                self.lane_lines['left'] = bx
+                self.lane_lines['right'] = bx + self.lane_gap
             else:
-                who = min(candidates, key=lambda k: abs(bx - candidates[k]))
-
-            if who == 'left':
-                t['left'] = bx
-                t['mid'] = bx + self.lane_gap
-                t['right'] = bx + 2.0 * self.lane_gap
-            elif who == 'mid':
-                t['mid'] = bx
-                t['left'] = bx - self.lane_gap
-                t['right'] = bx + self.lane_gap
-            else:
-                t['right'] = bx
-                t['mid'] = bx - self.lane_gap
-                t['left'] = bx - 2.0 * self.lane_gap
+                self.lane_lines['right'] = bx
+                self.lane_lines['left'] = bx - self.lane_gap
 
         cx = self.compute_lane_center_x()
+        if cx is None:
+            return None, None
         return int(cx), int(cy)
 
-    # >>> NEW: helper replaces the hard-coded "obstacles_passed < 2" check
     def can_change_lane(self):
         return (
-            int(self.num_track_lines) == 3
-            and (self.max_lane_changes < 0 or self.obstacles_passed < self.max_lane_changes)
+            self.max_lane_changes < 0 or self.obstacles_passed < self.max_lane_changes
         )
 
     def image_callback(self, msg):
@@ -381,12 +358,11 @@ class LaneFollowerNode(Node):
         now = self.now_sec()
         cx, cy = self.select_lane_target(lane_mask)
 
-        for side, col in (('left', (0, 255, 255)), ('mid', (0, 255, 0)), ('right', (255, 255, 0))):
-            tx = self.tape_x[side]
-            if tx is not None and 0 <= tx < width:
-                cv2.line(frame, (int(tx), height - 40), (int(tx), height - 10), col, 3)
+        for side, col in (('left', (255, 255, 0)), ('right', (0, 255, 255))):
+            lx = self.lane_lines[side]
+            if lx is not None and 0 <= lx < width:
+                cv2.line(frame, (int(lx), height - 40), (int(lx), height - 10), col, 3)
 
-        # >>> CHANGED: status overlay is always drawn (was: only if self.task == 2)
         cv2.putText(
             frame,
             f'lane: {self.lane}{" (CHANGING)" if self.changing else ""}  '
@@ -400,34 +376,33 @@ class LaneFollowerNode(Node):
 
         if cx is not None:
             self.last_lane_time = now
-            cv2.circle(frame, (int(np.clip(cx, 0, width - 1)), int(cy)), 10, (0, 0, 255), -1)
-
             image_center = width // 2
-            error = image_center - cx
 
-            # Default behaviour: plain lane following
             speed = self.linear_speed
             gain = self.kp
+            d_gain = self.kd
 
-            # >>> CHANGED: removed "if self.task == 2:" wrapper. Obstacle logic always runs;
-            # >>> normal lane following continues until an obstacle is detected, then it acts.
             self.vision_seen = False
 
             if self.changing:
-                # ACTION in progress: slow down and steer into the other lane
+                if self.change_target_cx is not None:
+                    cx = int(np.clip(self.change_target_cx, 0, width - 1))
+                error = image_center - cx
                 speed = self.lane_change_speed
                 gain = self.lane_change_kp
+                d_gain = self.lane_change_kd
                 elapsed = now - self.change_start
                 arrived = abs(error) < self.lane_done_px and elapsed >= self.lane_change_min_time
                 if arrived or elapsed > self.lane_change_timeout:
                     self.changing = False
+                    self.change_target_cx = None
                     self.last_change_end = now
                     self.confirm_count = 0
+                    self.prev_error = None
                     self.get_logger().info(
                         f'Lane change done ({"arrived" if arrived else "timeout"}). '
                         f'Now in {self.lane} lane.'
                     )
-            # >>> CHANGED: was "elif self.obstacles_passed < 2:"
             elif self.can_change_lane():
                 in_cooldown = now - self.last_change_end < self.obstacle_cooldown
                 hit = self.is_obstacle_ahead(frame, cx, roi_mask)
@@ -438,31 +413,37 @@ class LaneFollowerNode(Node):
                     self.confirm_count = 0
 
                 if self.confirm_count >= self.obstacle_confirm_frames:
-                    # >>> Obstacle confirmed -> TAKE ACTION (switch lane)
                     dist = self.current_obstacle_distance()
                     self.obstacles_passed += 1
+                    prev_lane = self.lane
                     self.lane = 'left' if self.lane == 'right' else 'right'
+
+                    shift = -self.lane_gap if self.lane == 'left' else self.lane_gap
+                    self.change_target_cx = float(
+                        np.clip(cx + shift, 0.0, float(width - 1))
+                    )
+                    cx = int(self.change_target_cx)
+                    error = image_center - cx
+
                     self.changing = True
                     self.change_start = now
                     self.confirm_count = 0
+                    self.prev_error = error
+                    self.prev_error_time = now
                     speed = self.lane_change_speed
                     gain = self.lane_change_kp
+                    d_gain = self.lane_change_kd
 
-                    new_cx = self.compute_lane_center_x()
-                    error = image_center - new_cx
                     self.get_logger().info(
                         f'Obstacle {self.obstacles_passed} confirmed '
                         f'(vision + range sensors {dist:.2f} m)! '
-                        f'Switching to {self.lane} lane '
-                        f'(target center x={new_cx:.0f}px, '
-                        f'gap={self.lane_gap:.0f}px).'
+                        f'Switching from {prev_lane} to {self.lane} lane '
+                        f'(target center x={cx}px, gap={self.lane_gap:.0f}px).'
                     )
                 elif (self.use_fusion and self.vision_seen
                       and self.current_obstacle_distance() <= self.obstacle_slow_dist):
-                    # Obstacle approaching but not yet confirmed -> just slow down
                     speed = self.lane_change_speed
             else:
-                # Do not continue into a close obstacle when lane changing is unavailable.
                 distance = self.current_obstacle_distance()
                 if distance <= self.obstacle_dist:
                     speed = self.blocked_speed
@@ -474,8 +455,22 @@ class LaneFollowerNode(Node):
                 elif distance <= self.obstacle_slow_dist:
                     speed = min(speed, self.lane_change_speed)
 
+            if cy is not None:
+                cv2.circle(frame, (int(np.clip(cx, 0, width - 1)), int(cy)), 10, (0, 0, 255), -1)
+            error = image_center - cx
+
+            # >>> CHANGED: compute derivative damping to smooth turn & prevent overshoot
+            d_term = 0.0
+            if self.prev_error is not None and self.prev_error_time is not None:
+                dt = max(1e-3, now - self.prev_error_time)
+                d_term = d_gain * ((error - self.prev_error) / dt)
+            self.prev_error = error
+            self.prev_error_time = now
+
             twist.linear.x = speed
-            twist.angular.z = float(np.clip(gain * error, -self.max_angular, self.max_angular))
+            twist.angular.z = float(
+                np.clip(gain * error + d_term, -self.max_angular, self.max_angular)
+            )
             self.last_twist = twist
         elif now - self.last_lane_time < self.lost_lane_hold:
             twist = self.last_twist
@@ -505,7 +500,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
