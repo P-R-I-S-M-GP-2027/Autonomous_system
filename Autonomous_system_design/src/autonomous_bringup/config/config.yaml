@@ -1,55 +1,72 @@
-
 lane_follower_node:
   ros__parameters:
-    # ---- Topics (must match the Gazebo bridge) ----
+    # ---- Topics (matching gazebo.yaml) ----
     camera_topic: /camera/image_raw
     ultrasonic_left_topic: /ultrasound/front_left
     ultrasonic_center_topic: /ultrasound/front
     ultrasonic_right_topic: /ultrasound/front_right
     tof_scan_topic: /tof/scan
-    tof_sensor_x_offset: 0.15346
+    odom_topic: /odom
+    imu_topic: /imu
     cmd_vel_topic: /cmd_vel
+    debug_image_topic: /camera/lane_debug
 
-    num_track_lines: 3           # 3 boundary tapes forming 2 lanes (left + right)
-    obstacle_fusion: true        # camera confirms obstacles; three ultrasonics and ToF measure range
-    fusion_require_vision: true  # require camera and at least one fresh range sensor
-    obstacle_sensor: ultrasonic  # only used when obstacle_fusion is false ('camera' or 'ultrasonic')
-    start_lane: right            # lane the robot starts in ('right' or 'left')
+    # ---- Task & Track Geometry (from model2.sdf) ----
+    task: 2
+    start_lane: right
+    lane_width_m: 0.40
+    track_length_m: 8.70
+    max_lane_switches: 2
+    startup_delay: 2.0             # wait for robot to settle after spawn
 
-    # ---- Driving / steering ----
-    linear_speed: 0.3            # base forward speed (m/s)
-    lane_change_speed: 0.1      # speed while switching lanes / approaching an obstacle (m/s)
-    blocked_speed: 0.0           # stop if an obstacle is close and lane changing is unavailable
-    kp: 0.005                    # steering gain while following a lane
-    lane_change_kp: 0.011        # steering gain while switching lanes
-    max_angular: 1.1             # steering command limit (rad/s)
+    # ---- Sensor Mounting Offsets in base_link (from lidar.xacro) ----
+    robot_front_x: 0.155
+    ult_left_pose: [0.13749, 0.059015, 0.5236]
+    ult_center_pose: [0.15175, -0.00015, 0.0]
+    ult_right_pose: [0.13662, -0.058515, -0.5236]
+    tof_pose: [0.15346, 0.0, 0.0]
 
-    # ---- Lane (tape) detection ----
-    min_lane_area: 150           # ignore tape blobs smaller than this (px^2)
-    lane_done_px: 20             # lane change is finished when |error| < this (px)
-    lane_gap_px: 220             # initial guess of pixel distance between the two tapes
-    min_lane_gap_px: 220         # two blobs closer than this are treated as one tape
+    # ---- Driving & Lane-Following Controller ----
+    linear_speed: 0.35
+    slow_speed: 0.22
+    lane_change_speed: 0.25
+    kp_px: 0.0045
+    kd_px: 0.0008
+    k_yaw_stab: 0.60
+    max_angular: 1.2
 
-    # ---- Vision (camera detects the obstacle) -- calibrate in Gazebo ----
-    sat_thresh: 80               # obstacle pixels are colored (high saturation)
-    val_thresh: 40               # ...and not black (excludes the tape)
-    obstacle_min_area: 120       # ignore colored blobs smaller than this (px^2)
-    obstacle_band_px: 90         # half-width of the search band around the current lane (px)
-    vision_near_y: 0.30          # blob must reach this image row (fraction of height)
-    obstacle_trigger_y: 0.75     # only used in camera-only mode
+    # ---- Smooth Lane-Switching Controller (IMU + Odom Fusion) ----
+    switch_ky: 2.6
+    switch_max_yaw: 0.55           # ~31 deg max lane-change angle
+    switch_k_yaw: 3.0
+    switch_done_y_tol: 0.04
+    switch_done_yaw_tol: 0.08
+    switch_timeout: 4.5
 
-    # ---- Ultrasonic range sensing ----
-    obstacle_dist: 1.0          # switch lane when the obstacle is closer than this (m)
-    obstacle_slow_dist: 3.00      # slow down when a seen obstacle is closer than this (m)
-    obstacle_half_width: 0.15    # only count points within +/- this sideways of the robot (m)
-    ultrasonic_angle_offset: 0.0 # adjust ultrasonic sensor angles together (rad)
-    ultrasonic_debug: true       # log the projected ultrasonic distance once per second
-    ultrasonic_timeout: 0.5      # treat range data as stale after this many seconds
-    tof_timeout: 0.5             # treat ToF scan data as stale after this many seconds
+    # ---- Camera Lane (Black Tape) Detection ----
+    roi_top_ratio: 0.32
+    roi_bottom_ratio: 0.44
+    black_gray_thresh: 65
+    tape_max_sat: 65
+    min_tape_width_px: 12
+    est_lane_width_px: 380.0
+    min_lane_width_px: 220.0
+    max_lane_width_px: 540.0
+    lost_lane_hold: 0.6
 
-    # ---- Lane switching behaviour ----
-    lane_change_min_time: 0.2    # don't finish a lane change before this (s)
-    lane_change_timeout: 0.75     # give up waiting for the change to finish after this (s)
-    obstacle_confirm_frames: 2   # consecutive detections required
-    obstacle_cooldown: 2.0       # ignore obstacles this long after a lane change (s)
-    lost_lane_hold: 0.3          # hold the previous command briefly during camera 
+    # ---- Sensor Fusion (3 Ultrasonics + ToF + Camera) ----
+    front_corridor_half_w: 0.14
+    side_clear_min_y: 0.20
+    side_clear_max_y: 0.55
+    side_clear_max_x: 0.50
+    obstacle_trigger_dist: 0.85    # switch smoothly ~85 cm before obstacle
+    obstacle_slow_dist: 1.35
+    emergency_stop_dist: 0.14
+    require_vision_confirm: true   # MUST confirm with camera + range sensors
+    sat_thresh: 80
+    val_thresh: 40
+    obstacle_min_area: 150
+    obstacle_confirm_frames: 3
+    obstacle_cooldown_m: 1.20
+    sensor_timeout: 0.5
+    debug_log_period: 1.0

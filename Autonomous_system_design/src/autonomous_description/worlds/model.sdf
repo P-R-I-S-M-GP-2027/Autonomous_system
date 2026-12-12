@@ -23,6 +23,8 @@
             name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
+    <plugin filename="gz-sim-imu-system"
+            name="gz::sim::systems::Imu" />
 
     <light name='ceiling_lamp' type='point'>
       <cast_shadows>true</cast_shadows>
