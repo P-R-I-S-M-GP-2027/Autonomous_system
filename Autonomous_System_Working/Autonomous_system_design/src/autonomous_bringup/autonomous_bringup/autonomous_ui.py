@@ -45,6 +45,11 @@ TASKS = {
         'launch': 'shellcar_gazebo_task2.launch.py',
         'info': 'Lane following + obstacle detection and lane change.',
     },
+    'Navigation only (5 nodes)': {
+        'launch': 'navigation.launch.py',
+        'info': 'Live sensors required. Publishes drive commands on /cmd_vel.',
+        'gazebo': False,
+    },
 }
 TOPICS = {
     'odom': LANE_PARAMS.get('odom_topic', '/odom'),
@@ -266,12 +271,15 @@ def ros_main(shared, stop):
 
 
 # ---------------------------------------------------------- process control -
-def kill_tree(proc):
+def kill_tree(proc, gazebo):
     """Stop `ros2 launch` and everything it spawned (whole process group)."""
     if proc.poll() is None:
         for sig, wait in ((signal.SIGINT, 6), (signal.SIGTERM, 3)):
             try:
-                os.killpg(proc.pid, sig)
+                if sig == signal.SIGINT:
+                    proc.send_signal(sig)  # ros2 launch forwards SIGINT to its children
+                else:
+                    os.killpg(proc.pid, sig)
             except ProcessLookupError:
                 break
             try:
@@ -283,6 +291,8 @@ def kill_tree(proc):
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    if not gazebo:
+        return
     for pattern in LEFTOVERS:  # Gazebo sometimes detaches from the group
         subprocess.run(['pkill', '-9', '-f', pattern],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -457,7 +467,9 @@ class AutonomousUI:
     def launch(self):
         if self.running() or self.kill_done is not None:
             return
-        launch_file = TASKS[self.task.get()]['launch']
+        task = TASKS[self.task.get()]
+        launch_file = task['launch']
+        self.gazebo = task.get('gazebo', True)
         cmd = ['ros2', 'launch', PACKAGE, launch_file]
         try:
             self.proc = subprocess.Popen(
@@ -490,10 +502,10 @@ class AutonomousUI:
         self.kill_done = threading.Event()
         self.status.configure(text='Stopping and killing processes...', foreground=WARN)
         self.stop_btn.configure(state='disabled')
-        self.say('[ui] stopping: SIGINT -> SIGTERM -> SIGKILL, then Gazebo cleanup')
+        self.say('[ui] stopping: SIGINT -> SIGTERM -> SIGKILL')
 
         def worker():
-            kill_tree(proc)
+            kill_tree(proc, self.gazebo)
             self.say('[ui] all processes stopped')
             self.kill_done.set()
         threading.Thread(target=worker, daemon=True).start()
@@ -728,7 +740,7 @@ class AutonomousUI:
     def close(self):
         self.stop_ros.set()
         if self.proc is not None:
-            kill_tree(self.proc)  # synchronous: never leave Gazebo running
+            kill_tree(self.proc, self.gazebo)
         self.root.destroy()
 
 

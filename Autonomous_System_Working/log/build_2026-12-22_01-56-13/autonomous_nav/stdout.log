@@ -1,0 +1,29 @@
+running egg_info
+writing ../../../build/autonomous_nav/autonomous_nav.egg-info/PKG-INFO
+writing dependency_links to ../../../build/autonomous_nav/autonomous_nav.egg-info/dependency_links.txt
+writing entry points to ../../../build/autonomous_nav/autonomous_nav.egg-info/entry_points.txt
+writing requirements to ../../../build/autonomous_nav/autonomous_nav.egg-info/requires.txt
+writing top-level names to ../../../build/autonomous_nav/autonomous_nav.egg-info/top_level.txt
+reading manifest file '../../../build/autonomous_nav/autonomous_nav.egg-info/SOURCES.txt'
+writing manifest file '../../../build/autonomous_nav/autonomous_nav.egg-info/SOURCES.txt'
+running build
+running build_py
+copying autonomous_nav/motion_controller.py -> /home/nouran/Autonomous_system/Autonomous_System_Working/build/autonomous_nav/build/lib/autonomous_nav
+copying autonomous_nav/lane_follower.py -> /home/nouran/Autonomous_system/Autonomous_System_Working/build/autonomous_nav/build/lib/autonomous_nav
+running install
+running install_lib
+copying /home/nouran/Autonomous_system/Autonomous_System_Working/build/autonomous_nav/build/lib/autonomous_nav/motion_controller.py -> /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/python3.12/site-packages/autonomous_nav
+copying /home/nouran/Autonomous_system/Autonomous_System_Working/build/autonomous_nav/build/lib/autonomous_nav/lane_follower.py -> /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/python3.12/site-packages/autonomous_nav
+byte-compiling /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/python3.12/site-packages/autonomous_nav/motion_controller.py to motion_controller.cpython-312.pyc
+byte-compiling /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/python3.12/site-packages/autonomous_nav/lane_follower.py to lane_follower.cpython-312.pyc
+running install_data
+running install_egg_info
+removing '/home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/python3.12/site-packages/autonomous_nav-0.0.0-py3.12.egg-info' (and everything under it)
+Copying ../../../build/autonomous_nav/autonomous_nav.egg-info to /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/python3.12/site-packages/autonomous_nav-0.0.0-py3.12.egg-info
+running install_scripts
+Installing camera_perception script to /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/autonomous_nav
+Installing lane_follower script to /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/autonomous_nav
+Installing localization script to /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/autonomous_nav
+Installing motion_controller script to /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/autonomous_nav
+Installing range_fusion script to /home/nouran/Autonomous_system/Autonomous_System_Working/install/autonomous_nav/lib/autonomous_nav
+writing list of installed files to '/home/nouran/Autonomous_system/Autonomous_System_Working/build/autonomous_nav/install.log'

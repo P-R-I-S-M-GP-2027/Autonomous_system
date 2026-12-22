@@ -14,6 +14,7 @@ setup(
             [
                 'launch/shellcar_gazebo_task1.launch.py',
                 'launch/shellcar_gazebo_task2.launch.py',
+                'launch/navigation.launch.py',
                 'launch/physical_camera.launch.py',
             ]),
         ('share/' + package_name + '/config',

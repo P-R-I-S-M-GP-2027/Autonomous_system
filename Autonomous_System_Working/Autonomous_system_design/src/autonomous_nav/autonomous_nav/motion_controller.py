@@ -10,6 +10,7 @@ import math
 from typing import Optional
 
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import Pose2D, Twist
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, String
@@ -283,16 +284,18 @@ class MotionControllerNode(Node):
 
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.SIGTERM)
     node = MotionControllerNode()
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.1)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
-        node.stop_robot()
+        if rclpy.ok():
+            node.stop_robot()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
