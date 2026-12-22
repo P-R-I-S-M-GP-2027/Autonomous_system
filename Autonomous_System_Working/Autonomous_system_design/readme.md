@@ -13,7 +13,7 @@ ROS 2 **Jazzy** autonomous navigation and hardware control stack for a different
 | `autonomous_description` | URDF/Xacro robot model, meshes, worlds, RViz config | `urdf/shellcarlaunch.urdf.xacro`, `urdf/shellcar.xacro`, `urdf/shellcar_physical.urdf.xacro`, `urdf/shellcar_control.xacro`, `urdf/camera.xacro`, `urdf/lidar.xacro`, `urdf/gazebo.xacro`, `worlds/model.sdf`, `worlds/model2.sdf`, `rviz/urdf.rviz`, `meshes/*.STL` |
 | `autonomous_hardware` | C++ `ros2_control` plugin for ESP32-S3 serial drive | `src/diffdrive_hardware.cpp`, `src/motor_driver.cpp`, `src/wheel.cpp`, `include/autonomous_hardware/diffdrive_hardware.hpp`, `config/controller.yaml` |
 | `autonomous_nav` | Perception, sensor fusion, lane following, and twist bridge | `autonomous_nav/lane_follower.py` (`lane_follower` executable), `autonomous_nav/twist_to_stamped.py` (`twist_to_stamped` executable) |
-| `autonomous_bringup` | Launch files, configs, and Tkinter dashboard UI | `launch/physical_robot.launch.py`, `launch/physical_camera.launch.py`, `launch/shellcar_gazebo_task1.launch.py`, `launch/shellcar_gazebo_task2.launch.py`, `config/config.yaml`, `config/gazebo.yaml`, `autonomous_bringup/autonomous_ui.py` |
+| `autonomous_bringup` | Launch files, configs, and Tkinter dashboard UI | `launch/navigation.launch.py`, `launch/physical_camera.launch.py`, `launch/shellcar_gazebo_task1.launch.py`, `launch/shellcar_gazebo_task2.launch.py`, `config/config.yaml`, `config/gazebo.yaml`, `autonomous_bringup/autonomous_ui.py` |
 | `ROSArduinoBridge` | ESP32-S3 firmware (flashed via Arduino IDE / `arduino-cli`) | `ROSArduinoBridge.ino`, `commands.h`, `motor_driver.h`, `encoder_driver.h`, `diff_controller.h`, `sensors.h` |
 
 ---
@@ -28,12 +28,15 @@ ROS 2 **Jazzy** autonomous navigation and hardware control stack for a different
 | `spawner` (`diff_controller`) | `controller_manager` | HW | Spawns `diff_drive_controller/DiffDriveController` (remaps `/diff_controller/odom` to `/odom`). |
 | `twist_to_stamped` | `autonomous_nav` | HW | Converts unstamped `Twist` on `/cmd_vel` to `TwistStamped` on `/diff_controller/cmd_vel` (`frame_id: base_footprint`). |
 | `v4l2_camera_node` | `v4l2_camera` | HW | Publishes Logitech C920 frames on `/camera/image_raw` (`640×480`). |
-| `ekf_node` | `robot_localization` | HW | Runs Extended Kalman Filter fusion (launched by `physical_robot.launch.py`). |
 | `rviz2` | `rviz2` | Sim & HW | Visualizes URDF, TF, sensors, and debug images (can be skipped on headless SSH). |
 | `gz_sim` (`Gazebo Sim`) | `ros_gz_sim` | Sim | Simulates physics, track world (`model.sdf` / `model2.sdf`), and sensors. |
 | `create` | `ros_gz_sim` | Sim | Spawns `shell_car` from `/robot_description` at `x = -4.5, z = 0.1`. |
 | `parameter_bridge` | `ros_gz_bridge` | Sim | Bridges `/clock`, `/camera/image_raw`, `/odom`, `/imu`, `/tof/scan`, `/ultrasound/*`, `/tf`, `/joint_states`, and `/cmd_vel` between Gazebo and ROS 2. |
-| `lane_follower_node` (`lane_follower`) | `autonomous_nav` | Sim & HW | Detects black lane tape (OpenCV), fuses 3× ultrasonic + ToF + camera + IMU/odom, switches lanes for obstacles, publishes `/cmd_vel`, `/camera/lane_debug`, and `/lane_follower/state`. |
+| `camera_perception_node` | `autonomous_nav` | Sim & HW | Detects the lane and visual obstacles and measures lane offset in pixels. |
+| `range_fusion_node` | `autonomous_nav` | Sim & HW | Combines three ultrasonic scans and the ToF scan to estimate obstacle distance and check side clearance. |
+| `localization_node` | `autonomous_nav` | Sim & HW | Estimates relative position and heading from odometry and IMU data and reports IMU freshness. |
+| `motion_controller_node` | `autonomous_nav` | Sim & HW | Uses lane, obstacle and pose estimates to select a maneuver and command linear and angular velocity. |
+| `lane_follower_node` | `autonomous_nav` | Sim & HW | Runs the original all-in-one navigation algorithm on the same raw inputs for comparison. |
 | `autonomous_ui` | `autonomous_bringup` | Sim (Desktop) | Tkinter dashboard showing live camera/debug feed, fused range plot, odometry path, distance chart, topic rates, and task launcher/killer. |
 
 ---
@@ -58,6 +61,31 @@ ROS 2 **Jazzy** autonomous navigation and hardware control stack for a different
 | `/clock` | `rosgraph_msgs/msg/Clock` | Gazebo → ROS | Simulation time (when `use_sim_time: true`). |
 
 ---
+
+### Navigation data flow
+
+`navigation.launch.py` loads `config/config.yaml` and starts all five navigation nodes together. Only `motion_controller_node` publishes to `/cmd_vel`. The launch file overrides the legacy command and debug topics and remaps its state topic so you can compare both algorithms without sending competing commands.
+
+```text
+USB camera → v4l2_camera ─┐
+                          ├─ /camera/image_raw → camera_perception ─┐
+Gazebo camera → bridge ───┘                                         │
+Ultrasonics + ToF → range_fusion ───────────────────────────────────┼→ motion_controller → /cmd_vel
+Odometry + IMU → localization ──────────────────────────────────────┘
+
+Same raw images, scans, odometry and IMU → lane_follower → /legacy/cmd_vel
+```
+
+Use one image source at a time. The table lists application topics with the default launch settings.
+
+| Node | Subscribes to | Publishes |
+|---|---|---|
+| `v4l2_camera` (physical camera launch) | Reads the USB device directly | `/camera/image_raw`, `/camera/camera_info` |
+| `camera_perception_node` | `/camera/image_raw` | `/lane/error_px`, `/lane/detected`, `/vision/obstacle_detected`, `/camera/lane_debug` |
+| `range_fusion_node` | `/ultrasound/front_left`, `/ultrasound/front`, `/ultrasound/front_right`, `/tof/scan` | `/obstacle/fused_dist`, `/obstacle/left_blocked`, `/obstacle/right_blocked` |
+| `localization_node` | `/odom`, `/imu` | `/pose_rel`, `/imu_ok` |
+| `motion_controller_node` | `/lane/detected`, `/lane/error_px`, `/vision/obstacle_detected`, `/obstacle/fused_dist`, `/obstacle/left_blocked`, `/obstacle/right_blocked`, `/pose_rel` | `/cmd_vel`, `/lane_follower/state` |
+| `lane_follower_node` | `/camera/image_raw`, `/ultrasound/front_left`, `/ultrasound/front`, `/ultrasound/front_right`, `/tof/scan`, `/odom`, `/imu` | `/legacy/cmd_vel`, `/legacy/camera/lane_debug`, `/legacy/lane_follower/state` |
 
 ## 4. Hardware Pinout & Serial Protocol (ESP32-S3)
 
@@ -104,7 +132,7 @@ sudo usermod -aG dialout,video $USER
 
 ### 5.3 Build the Workspace
 ```bash
-cd ~/Autonomous_hardware/Autonomous_system_design
+cd ~/Autonomous_system/Autonomous_System_Working
 source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install
 source install/setup.bash
@@ -138,7 +166,7 @@ arduino-cli upload -p /dev/ttyACM0 --fqbn esp32:esp32:esp32s3 ~/Desktop/ROSArdui
 
 ### 6.1 Simulation (Gazebo + Navigation + UI)
 ```bash
-cd ~/Autonomous_hardware/Autonomous_system_design
+cd ~/Autonomous_system/Autonomous_System_Working
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 
@@ -152,47 +180,80 @@ ros2 launch autonomous_bringup shellcar_gazebo_task2.launch.py
 ros2 run autonomous_bringup autonomous_ui
 ```
 
-### 6.2 Physical Hardware (Raspberry Pi 4)
+Both Gazebo launches include navigation and bridge the simulated camera to `/camera/image_raw`. Skip the physical camera and standalone navigation launches when using Gazebo.
 
-**Step 1 — Free serial/camera ports & lock Logitech C920 autofocus:**
+### 6.2 USB camera and standalone navigation
+
+Run the following setup in each terminal after building the workspace. Adjust the workspace path if you built elsewhere.
+
 ```bash
-fuser -v /dev/video0 /dev/ttyACM0 2>/dev/null || echo "Ports are FREE!"
+cd ~/Autonomous_system/Autonomous_System_Working
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+```
+
+**Terminal 1 — Start the camera**
+
+```bash
+v4l2-ctl --list-devices
+ls /dev/video*
+```
+
+Choose the capture device for your camera. Replace `/dev/video0` below with its path. The launch defaults to `/dev/video4` at 640 × 480.
+
+```bash
+ros2 launch autonomous_bringup physical_camera.launch.py video_device:=/dev/video0
+```
+
+For a raw camera test, go straight to Terminal 3. Leave the camera process running.
+
+**Terminal 2 — Start navigation**
+
+```bash
+ros2 launch autonomous_bringup navigation.launch.py
+```
+
+The defaults are `task:=2` (lane following with obstacle avoidance) and `use_sim_time:=false`. Append `task:=1` for lane following only. Navigation publishes velocity commands. Keep the wheels lifted for bench testing. Full hardware operation also requires separate drivers for the range sensors, odometry, IMU and motor controller.
+
+**Terminal 3 — Check the frame rate and view images**
+
+```bash
+ros2 topic hz /camera/image_raw
+# Press Ctrl+C after a few samples, then open the viewer.
+ros2 run rqt_image_view rqt_image_view
+```
+
+On a desktop with access to the ROS graph, select `/camera/image_raw` for the original feed, `/camera/lane_debug` for modular lane detection or `/legacy/camera/lane_debug` for the original algorithm. The debug feeds require navigation.
+
+To inspect live connections, run these commands in a sourced terminal.
+
+```bash
+ros2 node info /motion_controller_node
+rqt_graph
+```
+
+### 6.3 Hardware checks with separate drivers running
+
+To check device usage before starting drivers and optionally disable continuous autofocus on a Logitech C920, adjust the device paths and run the following.
+
+```bash
+fuser -v /dev/video0 /dev/ttyACM0
 v4l2-ctl -d /dev/video0 -c focus_automatic_continuous=0
 ```
 
-**Step 2 — Terminal 1: Launch robot hardware & camera (wheels off the ground):**
-```bash
-cd ~/Autonomous_hardware/Autonomous_system_design
-source /opt/ros/jazzy/setup.bash
-source install/setup.bash
-ros2 launch autonomous_bringup physical_robot.launch.py video_device:=/dev/video0
-```
-*(Over SSH without a display, the `rviz2` `could not connect to display` error is harmless.)*
+Once the drivers are running, check controller status and feedback.
 
-**Step 3 — Terminal 2: Verify controllers, camera, and feedback:**
 ```bash
-cd ~/Autonomous_hardware/Autonomous_system_design
-source /opt/ros/jazzy/setup.bash
-source install/setup.bash
-
 ros2 control list_controllers
-ros2 topic hz /camera/image_raw
 ros2 topic echo /joint_states --once
 ros2 topic echo /odom --once
 ```
 
-**Step 4 — Quick bench motion test (wheels lifted):**
+**Manual motion test** — Stop navigation first and keep the wheels lifted.
 ```bash
 ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.15}, angular: {z: 0.0}}"
 ```
 Press `Ctrl + C` to stop.
-
-**Step 5 — View live camera feed (on Ubuntu laptop, same network):**
-```bash
-source /opt/ros/jazzy/setup.bash
-ros2 run rqt_image_view rqt_image_view
-```
-Select `/camera/image_raw` or `/camera/lane_debug` in the dropdown.
 
 ---
 
