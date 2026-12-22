@@ -24,7 +24,6 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            
             'lane_follower = autonomous_nav.lane_follower:main',
             'camera_perception = autonomous_nav.camera_perception:main',
             'range_fusion = autonomous_nav.range_fusion:main',
