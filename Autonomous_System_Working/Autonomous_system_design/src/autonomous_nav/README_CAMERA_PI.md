@@ -1,4 +1,39 @@
-# Camera Perception Node — Raspberry Pi Setup & Testing Guide
+# Raspberry Pi 4 with OV5647 CSI camera
+
+Use Ubuntu 24.04 arm64 with ROS 2 Jazzy and a working libcamera stack.
+From the Autonomous_system_design workspace containing these changes, run
+
+```bash
+source /opt/ros/jazzy/setup.bash
+sudo apt update
+sudo apt install ros-jazzy-camera-ros ros-jazzy-cv-bridge python3-opencv python3-numpy
+colcon build --symlink-install --packages-select autonomous_nav autonomous_bringup
+source install/setup.bash
+ros2 launch autonomous_bringup pi4_camera.launch.py
+```
+
+This requests 640×480 at 20 FPS and starts only CSI capture and HSV perception.
+Check the camera log for the detected sensor and negotiated format. In a second
+sourced terminal, run each check separately with the robot stationary.
+
+```bash
+ros2 topic hz /camera/image_raw
+ros2 topic echo /lane/detected
+ros2 topic echo /lane/error_px
+```
+
+View /camera/lane_debug to check that both tape edges cross the highlighted
+32–44% band. Verify the estimated 380 px lane width at that band before
+relying on single-edge tracking. The node reports image center minus lane
+center in pixels. A centered lane should give approximately zero with detection true.
+
+Use `start_perception:=false` if navigation.launch.py already runs perception.
+Use `start_camera:=false` if another publisher supplies /camera/image_raw.
+Skip the USB instructions below for the CSI camera.
+
+---
+
+# USB webcam setup and testing
 
 This guide contains every required command to test whether your camera is connected, pull the latest code, build the workspace, run the **`camera_perception`** ROS 2 node on the **Raspberry Pi**, and verify its output.
 

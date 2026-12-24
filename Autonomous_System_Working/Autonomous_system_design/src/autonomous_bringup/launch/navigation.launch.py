@@ -4,22 +4,36 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 import yaml
 
 
-def generate_launch_description():
-    share = Path(get_package_share_directory('autonomous_bringup'))
-    with (share / 'config' / 'config.yaml').open() as stream:
-        params = yaml.safe_load(stream)['lane_follower_node']['ros__parameters']
+def load_parameters(filename, key):
+    path = Path(get_package_share_directory('autonomous_bringup')) / 'config' / filename
+    with path.open() as stream:
+        return yaml.safe_load(stream)[key]['ros__parameters']
 
-    actions = [
-        DeclareLaunchArgument('task', default_value=str(params['task']), choices=['1', '2']),
-        DeclareLaunchArgument('use_sim_time', default_value='false'),
-    ]
-    params.update(task=LaunchConfiguration('task'), use_sim_time=LaunchConfiguration('use_sim_time'))
+
+def start_navigation(context):
+    params = load_parameters('config.yaml', 'lane_follower_node')
+    actions = []
+    if LaunchConfiguration('real_robot').perform(context) == 'true':
+        params.update(load_parameters('robot.yaml', '/**'))
+        # The robot sends JPEG frames to save Wi-Fi bandwidth.
+        actions.append(Node(
+            package='image_transport',
+            executable='republish',
+            name='camera_decoder',
+            parameters=[{'in_transport': 'compressed', 'out_transport': 'raw'}],
+            remappings=[('in/compressed', '/camera/image_raw/compressed'),
+                        ('out', params['camera_topic'])],
+            output='screen',
+        ))
+
+    params.update(task=LaunchConfiguration('task'),
+                  use_sim_time=LaunchConfiguration('use_sim_time'))
     for executable in ('camera_perception', 'range_fusion', 'localization', 'motion_controller',
                        'lane_follower'):
         overrides = {}
@@ -36,4 +50,17 @@ def generate_launch_description():
             remappings=remappings,
             output='screen',
         ))
-    return LaunchDescription(actions)
+    return actions
+
+
+def generate_launch_description():
+    task = str(load_parameters('config.yaml', 'lane_follower_node')['task'])
+    return LaunchDescription([
+        DeclareLaunchArgument('task', default_value=task, choices=['1', '2']),
+        DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument(
+            'real_robot', default_value='false', choices=['true', 'false'],
+            description='Use the camera, odometry and speed limits of the Raspberry Pi robot.',
+        ),
+        OpaqueFunction(function=start_navigation),
+    ])

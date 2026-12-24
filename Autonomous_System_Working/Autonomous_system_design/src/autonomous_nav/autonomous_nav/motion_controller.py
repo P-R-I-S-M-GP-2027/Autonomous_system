@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """
-Motion Controller & State Machine Node
+Motion Controller & State Machine Node.
+
 - Subscribes to camera perception, range fusion, and localization topics
 - Runs LANE_FOLLOW (PD + yaw stabilization) and SWITCH_LEFT/RIGHT (+/-0.40m)
 - Publishes Twist commands on /cmd_vel and state on /lane_follower/state
 """
 
 import math
+import signal
 from typing import Optional
 
-import rclpy
-from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import Pose2D, Twist
+import rclpy
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Bool, Float32, String
 
 
@@ -55,8 +57,11 @@ class MotionControllerNode(Node):
         self.declare_parameter('obstacle_confirm_frames', 3)
         self.declare_parameter('obstacle_cooldown_m', 1.20)
         self.declare_parameter('control_rate_hz', 30.0)
+        self.declare_parameter('sensor_timeout', 0.5)
 
-        gp = lambda name: self.get_parameter(name).value
+        def gp(name):
+            return self.get_parameter(name).value
+
         self.task = int(gp('task'))
         self.current_lane = str(gp('start_lane')).lower()
         self.lane_width_m = float(gp('lane_width_m'))
@@ -87,6 +92,8 @@ class MotionControllerNode(Node):
         self.obstacle_confirm_frames = int(gp('obstacle_confirm_frames'))
         self.obstacle_cooldown_m = float(gp('obstacle_cooldown_m'))
 
+        self.sensor_timeout = float(gp('sensor_timeout'))
+
         # State
         self.state = 'WAIT_SETTLE'
         self.start_time: Optional[float] = None
@@ -103,6 +110,8 @@ class MotionControllerNode(Node):
 
         # Latest sensor inputs
         self.lane_detected = False
+        self.lane_stamp = -math.inf
+        self.pose_stamp = -math.inf
         self.lane_err_px = 0.0
         self.vision_obs = False
         self.fused_dist = math.inf
@@ -132,6 +141,7 @@ class MotionControllerNode(Node):
 
     def detected_cb(self, msg: Bool) -> None:
         self.lane_detected = msg.data
+        self.lane_stamp = self.now_sec()
 
     def err_cb(self, msg: Float32) -> None:
         self.lane_err_px = msg.data
@@ -152,6 +162,7 @@ class MotionControllerNode(Node):
         self.x_rel = msg.x
         self.y_rel = msg.y
         self.yaw_rel = msg.theta
+        self.pose_stamp = self.now_sec()
 
     def control_loop(self) -> None:
         now = self.now_sec()
@@ -160,7 +171,8 @@ class MotionControllerNode(Node):
         if self.start_time is None:
             self.start_time = now
 
-        dt = 0.033 if self.prev_ctrl_time is None else max(1e-3, min(0.2, now - self.prev_ctrl_time))
+        dt = (0.033 if self.prev_ctrl_time is None
+              else max(1e-3, min(0.2, now - self.prev_ctrl_time)))
         self.prev_ctrl_time = now
 
         cmd = Twist()
@@ -172,6 +184,13 @@ class MotionControllerNode(Node):
                 self.get_logger().info(f'Settled -> LANE_FOLLOW ({self.current_lane.upper()})')
             self.publish_outputs(cmd)
             return
+
+        if (now - self.pose_stamp) > self.sensor_timeout:
+            # Odometry is missing, for example when the robot link drops.
+            self.get_logger().warning('No odometry, stopping', throttle_duration_sec=2.0)
+            self.publish_outputs(cmd)
+            return
+        lane_detected = self.lane_detected and (now - self.lane_stamp) <= self.sensor_timeout
 
         if self.x_rel >= self.track_length_m:
             if self.state != 'FINISHED':
@@ -225,7 +244,7 @@ class MotionControllerNode(Node):
                         if (self.task == 2 and self.fused_dist <= self.obstacle_slow_dist)
                         else self.linear_speed
                     )
-                    if self.lane_detected:
+                    if lane_detected:
                         self.last_lane_seen_time = now
                         err_px = self.lane_err_px
                         d_err = (err_px - self.prev_err_px) / dt
@@ -247,7 +266,8 @@ class MotionControllerNode(Node):
         if self.state in ('SWITCH_LEFT', 'SWITCH_RIGHT'):
             switch_dy = self.y_rel - self.switch_start_y
             y_err = self.switch_target_dy - switch_dy
-            desired_yaw = max(-self.switch_max_yaw, min(self.switch_max_yaw, self.switch_ky * y_err))
+            desired_yaw = max(
+                -self.switch_max_yaw, min(self.switch_max_yaw, self.switch_ky * y_err))
             yaw_err = wrap_angle(desired_yaw - self.yaw_rel)
             ang = max(-self.max_angular, min(self.max_angular, self.switch_k_yaw * yaw_err))
 
@@ -292,6 +312,8 @@ def main(args=None) -> None:
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C arrives from the terminal and from ros2 launch. Finish cleanup once.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         if rclpy.ok():
             node.stop_robot()
         node.destroy_node()

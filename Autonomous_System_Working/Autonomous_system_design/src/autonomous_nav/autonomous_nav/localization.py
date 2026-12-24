@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-Relative Localization Node
+Relative Localization Node.
+
 - Fuses wheel odometry arc-length (/odom) with IMU heading (/imu)
 - Falls back to odometry yaw if IMU data is stale
 - Publishes relative Pose2D (x, y, yaw) on /pose_rel
 """
 
 import math
+import signal
 from typing import Optional
 
-import rclpy
 from geometry_msgs.msg import Pose2D
 from nav_msgs.msg import Odometry
+import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool
@@ -38,7 +40,9 @@ class LocalizationNode(Node):
         self.declare_parameter('sensor_timeout', 0.5)
         self.declare_parameter('startup_delay', 2.0)
 
-        gp = lambda name: self.get_parameter(name).value
+        def gp(name):
+            return self.get_parameter(name).value
+
         self.sensor_timeout = float(gp('sensor_timeout'))
         self.startup_delay = float(gp('startup_delay'))
 
@@ -71,6 +75,8 @@ class LocalizationNode(Node):
         return self.imu_yaw_raw is not None and (now - self.imu_stamp) < self.sensor_timeout
 
     def imu_cb(self, msg: Imu) -> None:
+        if msg.orientation_covariance[0] < 0.0:
+            return  # No orientation (MPU6050). Odometry supplies the heading.
         self.imu_yaw_raw = quat_to_yaw(msg.orientation)
         self.imu_stamp = self.now_sec()
         if self.settled and self.imu_yaw_origin is None:
@@ -138,6 +144,8 @@ def main(args=None) -> None:
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C arrives from the terminal and from ros2 launch. Finish cleanup once.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
 

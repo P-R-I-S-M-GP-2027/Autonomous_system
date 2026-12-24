@@ -15,7 +15,7 @@ lane_follower_node:
     task: 2
     start_lane: right
     lane_width_m: 0.40
-    track_length_m: 8.70
+    track_length_m: 8.60           # tape ends near 8.63 m in Gazebo; set for the real track
     max_lane_switches: 2
     startup_delay: 2.0             # wait for robot to settle after spawn
 

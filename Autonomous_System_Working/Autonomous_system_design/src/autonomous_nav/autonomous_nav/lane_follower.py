@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Lane Following & Obstacle Avoidance Node (Task 1 & Task 2)
+Lane Following & Obstacle Avoidance Node (Task 1 & Task 2).
+
 - Startup settling delay to avoid spawn-drop false triggers
 - IMU + Odometry dead-reckoning fusion (eliminates wheel-slip heading drift)
 - Camera-based dual-tape lane centering (OpenCV)
@@ -9,16 +10,17 @@ Lane Following & Obstacle Avoidance Node (Task 1 & Task 2)
 """
 
 import math
+import signal
 from typing import Optional, Tuple
 
 import cv2
-import numpy as np
-import rclpy
-from rclpy.signals import SignalHandlerOptions
 from cv_bridge import CvBridge
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+import numpy as np
+import rclpy
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import String
 
@@ -103,7 +105,9 @@ class LaneFollowerNode(Node):
         self.declare_parameter('debug_log_period', 1.0)
 
         # ---- Load Parameters ----
-        gp = lambda name: self.get_parameter(name).value
+        def gp(name):
+            return self.get_parameter(name).value
+
         self.task = int(gp('task'))
         self.current_lane = str(gp('start_lane')).lower()
         self.lane_width_m = float(gp('lane_width_m'))
@@ -238,6 +242,8 @@ class LaneFollowerNode(Node):
     # Localization: Wheel Speed/Displacement (/odom) + True Heading (/imu)
     # ------------------------------------------------------------------ #
     def imu_cb(self, msg: Imu) -> None:
+        if msg.orientation_covariance[0] < 0.0:
+            return  # No orientation (MPU6050). Odometry supplies the heading.
         self.imu_yaw_raw = quat_to_yaw(msg.orientation)
         self.imu_stamp = self.now_sec()
         if self.settled and self.imu_yaw_origin is None:
@@ -349,7 +355,7 @@ class LaneFollowerNode(Node):
         return fused, ult_min, tof_dist, left_blocked, right_blocked
 
     # ------------------------------------------------------------------ #
-    # Computer Vision: Dual-Tape Lane Detection + Colored Obstacle Check 
+    # Computer Vision: Dual-Tape Lane Detection + Colored Obstacle Check
     # ------------------------------------------------------------------ #
     def process_image(
         self, bgr: np.ndarray
@@ -454,7 +460,8 @@ class LaneFollowerNode(Node):
         if self.start_time is None:
             self.start_time = now
 
-        dt = 0.033 if self.prev_ctrl_time is None else max(1e-3, min(0.2, now - self.prev_ctrl_time))
+        dt = (0.033 if self.prev_ctrl_time is None
+              else max(1e-3, min(0.2, now - self.prev_ctrl_time)))
         self.prev_ctrl_time = now
 
         bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
@@ -489,7 +496,8 @@ class LaneFollowerNode(Node):
             if self.state != 'FINISHED':
                 self.state = 'FINISHED'
                 self.get_logger().info(
-                    f'Track completed! x={self.x_rel:.2f}m, y={self.y_rel:.2f}m, switches={self.switches_done}'
+                    f'Track completed! x={self.x_rel:.2f}m, y={self.y_rel:.2f}m, '
+                    f'switches={self.switches_done}'
                 )
 
         # ---- State Machine ----
@@ -505,7 +513,8 @@ class LaneFollowerNode(Node):
             )
 
             range_triggered = fused_dist <= self.obstacle_trigger_dist
-            obs_detected = range_triggered and (vision_obs if self.require_vision_confirm else True)
+            obs_detected = range_triggered and (
+                vision_obs if self.require_vision_confirm else True)
 
             if can_switch and obs_detected:
                 self.obstacle_confirm_count += 1
@@ -520,7 +529,8 @@ class LaneFollowerNode(Node):
                     self.switch_target_dy = +self.lane_width_m
                     self.switch_start_time = now
                     self.get_logger().info(
-                        f'Obstacle at {fused_dist:.2f}m (ToF={tof_dist:.2f}, Ult={ult_dist:.2f}, Vis={vision_obs}) '
+                        f'Obstacle at {fused_dist:.2f}m (ToF={tof_dist:.2f}, '
+                        f'Ult={ult_dist:.2f}, Vis={vision_obs}) '
                         f'-> SWITCH_LEFT (+{self.lane_width_m:.2f}m)'
                     )
                 elif self.current_lane == 'left' and not right_blk:
@@ -529,7 +539,8 @@ class LaneFollowerNode(Node):
                     self.switch_target_dy = -self.lane_width_m
                     self.switch_start_time = now
                     self.get_logger().info(
-                        f'Obstacle at {fused_dist:.2f}m (ToF={tof_dist:.2f}, Ult={ult_dist:.2f}, Vis={vision_obs}) '
+                        f'Obstacle at {fused_dist:.2f}m (ToF={tof_dist:.2f}, '
+                        f'Ult={ult_dist:.2f}, Vis={vision_obs}) '
                         f'-> SWITCH_RIGHT (-{self.lane_width_m:.2f}m)'
                     )
 
@@ -593,7 +604,8 @@ class LaneFollowerNode(Node):
                 self.state = 'LANE_FOLLOW'
                 self.get_logger().info(
                     f'Lane switch complete -> now in {self.current_lane.upper()} lane '
-                    f'(x={self.x_rel:.2f}, dy={self.switch_dy:.2f}, yaw={math.degrees(self.yaw_rel):.1f}deg)'
+                    f'(x={self.x_rel:.2f}, dy={self.switch_dy:.2f}, '
+                    f'yaw={math.degrees(self.yaw_rel):.1f}deg)'
                 )
 
         # ---- Publish Control, State, and Debug Image ----
@@ -604,8 +616,10 @@ class LaneFollowerNode(Node):
 
         imu_tag = 'OK' if self.imu_is_fresh(now) else 'NO'
         status_text = (
-            f'{self.state} [{self.current_lane}] IMU={imu_tag} | x={self.x_rel:.2f} y={self.y_rel:.2f} '
-            f'yaw={math.degrees(self.yaw_rel):.1f} | Fused={fused_dist:.2f}m (ToF={tof_dist:.2f}, Ult={ult_dist:.2f}) | Vis={vision_obs}'
+            f'{self.state} [{self.current_lane}] IMU={imu_tag} | '
+            f'x={self.x_rel:.2f} y={self.y_rel:.2f} '
+            f'yaw={math.degrees(self.yaw_rel):.1f} | Fused={fused_dist:.2f}m '
+            f'(ToF={tof_dist:.2f}, Ult={ult_dist:.2f}) | Vis={vision_obs}'
         )
         cv2.putText(debug, status_text, (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (0, 255, 0), 2)
         cv2.putText(
@@ -634,6 +648,8 @@ def main(args=None) -> None:
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C arrives from the terminal and from ros2 launch. Finish cleanup once.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         if rclpy.ok():
             node.stop_robot()
         node.destroy_node()

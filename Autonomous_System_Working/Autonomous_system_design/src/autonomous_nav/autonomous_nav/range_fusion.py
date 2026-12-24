@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Range Sensor Fusion Node
+Range Sensor Fusion Node.
+
 - Subscribes to 3x Ultrasonic + 1x ToF LaserScan topics
 - Transforms rays into base_link frame
 - Publishes fused front clearance and side lane occupancy flags
 """
 
 import math
+import signal
 from typing import Dict, Tuple
 
 import rclpy
@@ -37,7 +39,9 @@ class RangeFusionNode(Node):
         self.declare_parameter('sensor_timeout', 0.5)
         self.declare_parameter('publish_rate_hz', 20.0)
 
-        gp = lambda name: self.get_parameter(name).value
+        def gp(name):
+            return self.get_parameter(name).value
+
         self.robot_front_x = float(gp('robot_front_x'))
         self.front_corridor_half_w = float(gp('front_corridor_half_w'))
         self.side_clear_min_y = float(gp('side_clear_min_y'))
@@ -117,6 +121,9 @@ class RangeFusionNode(Node):
 
     def publish_fused(self) -> None:
         now = self.now_sec()
+        if all((now - data[0]) > self.sensor_timeout for data in self.range_data.values()):
+            self.get_logger().warning(
+                'No range sensor data, obstacles are not detected', throttle_duration_sec=5.0)
         ult_dists = []
         tof_dist = math.inf
         left_blocked = False
@@ -163,6 +170,8 @@ def main(args=None) -> None:
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C arrives from the terminal and from ros2 launch. Finish cleanup once.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
 

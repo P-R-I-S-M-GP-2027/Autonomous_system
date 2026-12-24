@@ -1,0 +1,15 @@
+# Overrides applied on top of config.yaml by navigation.launch.py real_robot:=true.
+/**:
+  ros__parameters:
+    # Raw frames decoded on the laptop from the robot's JPEG stream.
+    camera_topic: /camera/image_decoded
+    # The robot's EKF combines wheel odometry with the MPU6050 yaw rate.
+    odom_topic: /odometry/filtered
+
+    # The motor driver is limited to 6 ticks per 10 ms, 0.144 m/s per wheel.
+    # linear + 0.0865 * angular must stay below this or steering is lost.
+    linear_speed: 0.08
+    slow_speed: 0.06
+    lane_change_speed: 0.08
+    max_angular: 0.7
+    switch_timeout: 25.0

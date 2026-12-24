@@ -232,6 +232,26 @@ ros2 node info /motion_controller_node
 rqt_graph
 ```
 
+### 6.2.1 Raspberry Pi robot with navigation on the laptop
+
+Use the same `ROS_DOMAIN_ID` on both machines. Start the Pi first.
+
+```bash
+# Raspberry Pi, in the Autonomous_hardware/Autonomous_system_design workspace
+ros2 launch autonomous_bringup physical_robot.launch.py debug_camera:=true
+# Laptop, in the Autonomous_System_Working workspace
+ros2 launch autonomous_bringup navigation.launch.py real_robot:=true task:=2
+```
+
+`real_robot:=true` applies `config/robot.yaml`. It decodes the Pi's JPEG stream to
+`/camera/image_decoded`, takes the heading from `/odometry/filtered` and keeps speeds
+within the motor limit. Navigation stops when odometry or camera data is lost.
+The dashboard needs a remap to show the decoded camera.
+
+```bash
+ros2 run autonomous_bringup autonomous_ui --ros-args -r /camera/image_raw:=/camera/image_decoded
+```
+
 ### 6.3 Hardware checks with separate drivers running
 
 To check device usage before starting drivers and optionally disable continuous autofocus on a Logitech C920, adjust the device paths and run the following.
@@ -285,4 +305,4 @@ Press `Ctrl + C` to stop.
 | `black_gray_thresh` | `65` | Grayscale threshold for black tape pixels. |
 | `obstacle_trigger_dist` / `obstacle_slow_dist` | `0.65` / `1.25` | Bumper clearance (m) to switch lanes / slow down. |
 | `require_vision_confirm` | `false` | `false`: range fusion triggers reliably even for dark obstacles. |
-| `track_length_m` | `8.65` | Stop distance (m). Set to `9.70` for the 10 m physical track. |
+| `track_length_m` | `8.60` | Stop distance (m). Set to `9.70` for the 10 m physical track. |

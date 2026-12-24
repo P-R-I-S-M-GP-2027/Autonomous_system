@@ -1,34 +1,37 @@
 #!/usr/bin/env python3
-"""Autonomous System dashboard: camera, fused ranges (ultrasonic + ToF), IMU,
-odometry, cmd_vel, state machine, and task launcher.
+"""
+Autonomous System dashboard.
+
+Shows the camera, fused ranges (ultrasonic + ToF), IMU, odometry, cmd_vel,
+state machine and task launcher.
 
 Run from a terminal where ROS 2 and your workspace are sourced, so that the
 `ros2 launch` child process inherits the same environment.
 """
+from collections import deque
 import math
 import os
+from pathlib import Path
 import queue
 import signal
 import subprocess
 import threading
 import time
 import tkinter as tk
-from collections import deque
-from pathlib import Path
 from tkinter import ttk
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
-import numpy as np
-import rclpy
-import yaml
 from cv_bridge import CvBridge
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+import numpy as np
+import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import String
+import yaml
 
 # ----------------------------------------------------------------- config ---
 PACKAGE = 'autonomous_bringup'
@@ -49,6 +52,7 @@ TASKS = {
         'launch': 'navigation.launch.py',
         'info': 'Live sensors required. Publishes drive commands on /cmd_vel.',
         'gazebo': False,
+        'args': ['real_robot:=true'],
     },
 }
 TOPICS = {
@@ -80,8 +84,10 @@ ULTRASONIC_RANGE = max(2.0, OBSTACLE_SLOW_DIST + ROBOT_FRONT_X)
 
 ULTRASONIC_MOUNTS = {
     'left': tuple(float(v) for v in LANE_PARAMS.get('ult_left_pose', [0.13749, 0.059015, 0.5236])),
-    'center': tuple(float(v) for v in LANE_PARAMS.get('ult_center_pose', [0.15175, -0.00015, 0.0])),
-    'right': tuple(float(v) for v in LANE_PARAMS.get('ult_right_pose', [0.13662, -0.058515, -0.5236])),
+    'center': tuple(
+        float(v) for v in LANE_PARAMS.get('ult_center_pose', [0.15175, -0.00015, 0.0])),
+    'right': tuple(
+        float(v) for v in LANE_PARAMS.get('ult_right_pose', [0.13662, -0.058515, -0.5236])),
 }
 TOF_POSE = tuple(float(v) for v in LANE_PARAMS.get('tof_pose', [0.15346, 0.0, 0.0]))
 
@@ -143,7 +149,9 @@ class Shared:
             distances.extend(np.hypot(self.tof_points[:, 0], self.tof_points[:, 1]).tolist())
 
         xy = np.asarray(points, dtype=float).reshape((-1, 2))
-        ahead = xy[(xy[:, 0] > ROBOT_FRONT_X) & (np.abs(xy[:, 1]) <= CORRIDOR_HALF)] if len(xy) else xy
+        ahead = xy[
+            (xy[:, 0] > ROBOT_FRONT_X) & (np.abs(xy[:, 1]) <= CORRIDOR_HALF)
+        ] if len(xy) else xy
         self.scan_xy = xy
         self.nearest = min(distances, default=math.inf)
         self.ahead = float(ahead[:, 0].min() - ROBOT_FRONT_X) if len(ahead) else math.inf
@@ -173,8 +181,10 @@ class TelemetryNode(Node):
             for key, topic in TOPICS['ultrasonic'].items()
         ]
         self.create_subscription(LaserScan, TOPICS['tof'], self.on_tof, q)
-        self.create_subscription(Image, TOPICS['camera'], lambda m: self.on_image(m, 'raw', 'camera'), q)
-        self.create_subscription(Image, TOPICS['debug'], lambda m: self.on_image(m, 'debug', 'debug'), q)
+        self.create_subscription(
+            Image, TOPICS['camera'], lambda m: self.on_image(m, 'raw', 'camera'), q)
+        self.create_subscription(
+            Image, TOPICS['debug'], lambda m: self.on_image(m, 'debug', 'debug'), q)
         self.create_subscription(Twist, TOPICS['cmd'], self.on_cmd, 10)
         self.create_subscription(String, TOPICS['state'], self.on_state, 10)
 
@@ -361,7 +371,8 @@ class AutonomousUI:
         head = ttk.Frame(r, padding=(16, 12, 16, 4))
         head.grid(row=0, column=0, columnspan=2, sticky='ew')
         head.columnconfigure(1, weight=1)
-        ttk.Label(head, text='Autonomous System', font=('TkDefaultFont', 18, 'bold')).grid(row=0, column=0, sticky='w')
+        ttk.Label(head, text='Autonomous System', font=('TkDefaultFont', 18, 'bold')).grid(
+            row=0, column=0, sticky='w')
         self.status = ttk.Label(head, text='Ready', foreground=OK)
         self.status.grid(row=0, column=1, sticky='e')
 
@@ -371,7 +382,8 @@ class AutonomousUI:
         ctl.columnconfigure(5, weight=1)
         ttk.Label(ctl, text='Task:').grid(row=0, column=0, padx=(0, 6))
         self.task = tk.StringVar(value=next(iter(TASKS)))
-        cb = ttk.Combobox(ctl, textvariable=self.task, values=list(TASKS), state='readonly', width=30)
+        cb = ttk.Combobox(
+            ctl, textvariable=self.task, values=list(TASKS), state='readonly', width=30)
         cb.grid(row=0, column=1)
         cb.bind('<<ComboboxSelected>>', lambda _e: self.on_task_change())
         self.launch_btn = ttk.Button(ctl, text='Launch', style='Go.TButton', command=self.launch)
@@ -379,7 +391,8 @@ class AutonomousUI:
         self.stop_btn = ttk.Button(ctl, text='Stop && kill all', style='Stop.TButton',
                                    command=self.stop, state='disabled')
         self.stop_btn.grid(row=0, column=3, padx=4)
-        ttk.Button(ctl, text='Clear path', command=self.shared.clear_path).grid(row=0, column=4, padx=4)
+        ttk.Button(ctl, text='Clear path', command=self.shared.clear_path).grid(
+            row=0, column=4, padx=4)
         self.task_info = ttk.Label(ctl, text='', foreground=MUTED)
         self.task_info.grid(row=0, column=5, sticky='e')
         self.on_task_change()
@@ -411,7 +424,8 @@ class AutonomousUI:
                      state='readonly', width=12).pack(side='right')
         self.cam = tk.Canvas(left, bg='black', highlightthickness=0, height=300)
         self.cam.grid(row=1, column=0, sticky='nsew', pady=(4, 8))
-        ttk.Label(left, text='Launch output', font=('TkDefaultFont', 11, 'bold')).grid(row=2, column=0, sticky='w')
+        ttk.Label(left, text='Launch output', font=('TkDefaultFont', 11, 'bold')).grid(
+            row=2, column=0, sticky='w')
         logf = ttk.Frame(left)
         logf.grid(row=3, column=0, sticky='nsew', pady=(4, 0))
         logf.columnconfigure(0, weight=1)
@@ -437,10 +451,13 @@ class AutonomousUI:
                   font=('TkDefaultFont', 11, 'bold')).grid(row=0, column=0, sticky='w')
         self.lidar = tk.Canvas(right, bg=PANEL, highlightthickness=0)
         self.lidar.grid(row=1, column=0, sticky='nsew', pady=(4, 8))
-        ttk.Label(right, text='Odometry path', font=('TkDefaultFont', 11, 'bold')).grid(row=2, column=0, sticky='w')
+        ttk.Label(right, text='Odometry path', font=('TkDefaultFont', 11, 'bold')).grid(
+            row=2, column=0, sticky='w')
         self.pathc = tk.Canvas(right, bg=PANEL, highlightthickness=0)
         self.pathc.grid(row=3, column=0, sticky='nsew', pady=(4, 8))
-        ttk.Label(right, text='Obstacle distance history', font=('TkDefaultFont', 11, 'bold')).grid(row=4, column=0, sticky='w')
+        ttk.Label(right, text='Obstacle distance history',
+                  font=('TkDefaultFont', 11, 'bold')).grid(
+            row=4, column=0, sticky='w')
         self.chart = tk.Canvas(right, bg=PANEL, highlightthickness=0)
         self.chart.grid(row=5, column=0, sticky='nsew', pady=(4, 8))
         self.health = ttk.Label(right, text='', font=('TkFixedFont', 8))
@@ -470,7 +487,7 @@ class AutonomousUI:
         task = TASKS[self.task.get()]
         launch_file = task['launch']
         self.gazebo = task.get('gazebo', True)
-        cmd = ['ros2', 'launch', PACKAGE, launch_file]
+        cmd = ['ros2', 'launch', PACKAGE, launch_file, *task.get('args', [])]
         try:
             self.proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
@@ -492,7 +509,8 @@ class AutonomousUI:
     def pump(self, proc):
         for line in proc.stdout:
             low = line.lower()
-            tag = 'err' if ('[error]' in low or 'traceback' in low) else 'warn' if '[warn' in low else ''
+            tag = ('err' if ('[error]' in low or 'traceback' in low)
+                   else 'warn' if '[warn' in low else '')
             self.log_q.put((line.rstrip(), tag))
 
     def stop(self):
@@ -629,7 +647,8 @@ class AutonomousUI:
             if self.cam_key != ('none', w, h):
                 self.cam.delete('all')
                 self.cam.create_text(w / 2, h / 2, fill=MUTED,
-                                     text=f'No frames on {TOPICS["debug" if key == "debug" else "camera"]}')
+                                     text='No frames on '
+                                     f'{TOPICS["debug" if key == "debug" else "camera"]}')
                 self.cam_key = ('none', w, h)
             return
         if self.cam_key == (key, fid, w, h) or w < 10 or h < 10:
@@ -653,9 +672,11 @@ class AutonomousUI:
         sc = min(cy - 8, w / 2 - 8) / ULTRASONIC_RANGE
         for m in range(1, int(ULTRASONIC_RANGE) + 1):
             c.create_oval(cx - m * sc, cy - m * sc, cx + m * sc, cy + m * sc, outline='#2b313b')
-            c.create_text(cx + 4, cy - m * sc + 8, text=f'{m} m', fill=MUTED, anchor='w', font=('TkDefaultFont', 8))
+            c.create_text(cx + 4, cy - m * sc + 8, text=f'{m} m',
+                          fill=MUTED, anchor='w', font=('TkDefaultFont', 8))
         c.create_line(cx, cy, cx, cy - ULTRASONIC_RANGE * sc, fill='#2b313b')
-        c.create_line(cx - ULTRASONIC_RANGE * sc, cy, cx + ULTRASONIC_RANGE * sc, cy, fill='#2b313b')
+        c.create_line(cx - ULTRASONIC_RANGE * sc, cy, cx + ULTRASONIC_RANGE * sc, cy,
+                      fill='#2b313b')
         d = snap['ahead']
         hit = math.isfinite(d) and d <= OBSTACLE_DIST
         c.create_rectangle(
@@ -670,12 +691,15 @@ class AutonomousUI:
             pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= ULTRASONIC_RANGE]
             for x, y in pts:
                 px, py = cx - y * sc, cy - x * sc
-                red = x > ROBOT_FRONT_X and abs(y) <= CORRIDOR_HALF and (x - ROBOT_FRONT_X) <= OBSTACLE_DIST
-                c.create_rectangle(px - 1, py - 1, px + 1, py + 1, outline='', fill=BAD if red else ACCENT)
+                red = (x > ROBOT_FRONT_X and abs(y) <= CORRIDOR_HALF
+                       and (x - ROBOT_FRONT_X) <= OBSTACLE_DIST)
+                c.create_rectangle(px - 1, py - 1, px + 1, py + 1, outline='',
+                                   fill=BAD if red else ACCENT)
         c.create_polygon(cx, cy - 12, cx - 8, cy + 6, cx + 8, cy + 6, fill=OK, outline='')
         n = snap['nearest']
         c.create_text(8, 8, anchor='nw', fill=MUTED, font=('TkFixedFont', 9),
-                      text=f'nearest sensor return {n:.2f} m' if math.isfinite(n) else 'no range returns')
+                      text=(f'nearest sensor return {n:.2f} m' if math.isfinite(n)
+                            else 'no range returns'))
 
     def draw_path(self, snap):
         c = self.pathc
@@ -704,7 +728,8 @@ class AutonomousUI:
         x, y, yaw = snap['odom'][:3]
         rx, ry = tp(x, y)
         a = math.radians(yaw)
-        c.create_line(rx, ry, rx + 18 * math.cos(a), ry - 18 * math.sin(a), fill=OK, width=3, arrow='last')
+        c.create_line(rx, ry, rx + 18 * math.cos(a), ry - 18 * math.sin(a),
+                      fill=OK, width=3, arrow='last')
         c.create_oval(rx - 5, ry - 5, rx + 5, ry + 5, fill=OK, outline='')
         c.create_text(8, 8, anchor='nw', fill=MUTED, font=('TkDefaultFont', 9),
                       text=f'span {span:.1f} m   (start = orange)')
@@ -716,7 +741,8 @@ class AutonomousUI:
         top = max(2.0, OBSTACLE_SLOW_DIST)  # m, chart ceiling
         yy = lambda d: h - 8 - min(d, top) / top * (h - 16)  # noqa: E731
         c.create_line(0, yy(OBSTACLE_DIST), w, yy(OBSTACLE_DIST), fill=BAD, dash=(4, 3))
-        c.create_text(w - 4, yy(OBSTACLE_DIST) - 8, anchor='e', fill=BAD, text=f'{OBSTACLE_DIST} m trigger',
+        c.create_text(w - 4, yy(OBSTACLE_DIST) - 8, anchor='e', fill=BAD,
+                      text=f'{OBSTACLE_DIST} m trigger',
                       font=('TkDefaultFont', 8))
         c.create_line(0, yy(OBSTACLE_SLOW_DIST), w, yy(OBSTACLE_SLOW_DIST), fill=WARN, dash=(3, 3))
         c.create_text(w - 4, yy(OBSTACLE_SLOW_DIST) - 8, anchor='e', fill=WARN,
@@ -735,7 +761,8 @@ class AutonomousUI:
                 seg += [x, yy(d)]
         if len(seg) >= 4:
             c.create_line(*seg, fill=ACCENT, width=2)
-        c.create_text(8, 6, anchor='nw', fill=MUTED, font=('TkDefaultFont', 8), text=f'{top:.0f} m')
+        c.create_text(8, 6, anchor='nw', fill=MUTED, font=('TkDefaultFont', 8),
+                      text=f'{top:.0f} m')
 
     def close(self):
         self.stop_ros.set()

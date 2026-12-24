@@ -16,9 +16,10 @@ setup(
                 'launch/shellcar_gazebo_task2.launch.py',
                 'launch/navigation.launch.py',
                 'launch/physical_camera.launch.py',
+                'launch/pi4_camera.launch.py',
             ]),
         ('share/' + package_name + '/config',
-            ['config/gazebo.yaml', 'config/config.yaml']),
+            ['config/gazebo.yaml', 'config/config.yaml', 'config/robot.yaml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -37,4 +38,3 @@ setup(
         ],
     },
 )
- 

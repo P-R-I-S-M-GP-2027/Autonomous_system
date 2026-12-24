@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-Merged Camera Perception Node
+Merged Camera Perception Node.
+
 - Supports ROS 2 topic input (/camera/image_raw) OR direct V4L2/MJPG capture
 - Uses verified HSV inRange black-tape detection with configurable morphology
 - Optional live OpenCV trackbar tuning window (press 's' to print settings)
 - Publishes lane error, detection flags, obstacle flag, and debug overlay image
 """
 
+import signal
 from typing import Optional, Tuple
 
 import cv2
+from cv_bridge import CvBridge
 import numpy as np
 import rclpy
-from cv_bridge import CvBridge
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32
 
@@ -61,6 +64,10 @@ class CameraPerceptionNode(Node):
     def __init__(self) -> None:
         super().__init__('camera_perception_node')
 
+        threads = self.declare_parameter('opencv_threads', 0).value
+        if threads > 0:
+            cv2.setNumThreads(threads)
+
         # ---- Input Mode ----
         # False = subscribe to camera_topic (/camera/image_raw)
         # True  = open V4L2/MJPG camera directly (no v4l2_camera_node needed)
@@ -107,7 +114,9 @@ class CameraPerceptionNode(Node):
         self.declare_parameter('show_tuning_ui', False)
 
         # ---- Load Parameters ----
-        gp = lambda name: self.get_parameter(name).value
+        def gp(name):
+            return self.get_parameter(name).value
+
         self.use_direct_camera = bool(gp('use_direct_camera'))
         self.video_device = str(gp('video_device'))
         self.image_width = int(gp('image_width'))
@@ -173,7 +182,9 @@ class CameraPerceptionNode(Node):
                 f'({self.image_width}x{self.image_height} @ {self.fps} FPS)'
             )
         else:
-            self.create_subscription(Image, str(gp('camera_topic')), self.camera_cb, 10)
+            # Accept both best-effort and reliable streams without queuing old frames.
+            camera_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            self.create_subscription(Image, str(gp('camera_topic')), self.camera_cb, camera_qos)
             self.get_logger().info(
                 f'CameraPerceptionNode listening on {gp("camera_topic")}'
             )
@@ -187,11 +198,13 @@ class CameraPerceptionNode(Node):
         return self.v_max, self.s_max, self.open_iter, self.close_iter
 
     def process_image(
-        self, bgr: np.ndarray
+        self, bgr: np.ndarray, *, render_debug: Optional[bool] = None
     ) -> Tuple[Optional[float], Optional[float], Optional[float], bool, np.ndarray, np.ndarray]:
         h, w = bgr.shape[:2]
         cx = w / 2.0
-        debug = bgr.copy()
+        if render_debug is None:
+            render_debug = self.publish_debug or self.show_tuning_ui
+        debug = bgr.copy() if render_debug else bgr
 
         v_max, s_max, open_iter, close_iter = self._read_tuning_values()
 
@@ -264,7 +277,7 @@ class CameraPerceptionNode(Node):
         vision_sees_obs = obs_pixels >= self.obstacle_min_area
 
         # ---- 3. Draw Debug Overlay ----
-        if self.publish_debug or self.show_tuning_ui:
+        if render_debug:
             # Highlight detected black tape pixels in green inside the ROI
             roi_debug = debug[y1:y2, :]
             roi_debug[tape_mask > 0] = (0, 255, 0)
@@ -288,7 +301,11 @@ class CameraPerceptionNode(Node):
         w = bgr.shape[1]
         cx = w / 2.0
 
-        lane_center_x, _, _, vision_obs, debug, tape_mask = self.process_image(bgr)
+        send_debug = self.publish_debug and self.debug_pub.get_subscription_count() > 0
+        render_debug = send_debug or self.show_tuning_ui
+        lane_center_x, _, _, vision_obs, debug, tape_mask = self.process_image(
+            bgr, render_debug=render_debug
+        )
 
         detected_msg = Bool()
         err_msg = Float32()
@@ -311,10 +328,10 @@ class CameraPerceptionNode(Node):
             f'V<={self.v_max} S<={self.s_max} O={self.open_iter} C={self.close_iter} '
             f'vis_obs={vision_obs}'
         )
-        if self.publish_debug or self.show_tuning_ui:
+        if render_debug:
             cv2.putText(debug, status, (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
-        if self.publish_debug:
+        if send_debug:
             dbg_msg = self.bridge.cv2_to_imgmsg(debug, encoding='bgr8')
             if header is not None:
                 dbg_msg.header = header
@@ -366,6 +383,8 @@ def main(args=None) -> None:
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C arrives from the terminal and from ros2 launch. Finish cleanup once.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
 
