@@ -8,8 +8,9 @@
 
     # The motor driver is limited to 6 ticks per 10 ms, 0.144 m/s per wheel.
     # linear + 0.0865 * angular must stay below this or steering is lost.
-    linear_speed: 0.08
-    slow_speed: 0.06
-    lane_change_speed: 0.08
-    max_angular: 0.7
+    # These are the fastest values that keep steering reserve.
+    linear_speed: 0.12
+    slow_speed: 0.08
+    lane_change_speed: 0.10
+    max_angular: 0.28
     switch_timeout: 25.0

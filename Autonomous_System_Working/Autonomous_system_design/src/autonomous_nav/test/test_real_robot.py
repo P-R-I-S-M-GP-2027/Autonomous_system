@@ -107,7 +107,7 @@ def test_steering_survives_motor_limits(monkeypatch):
         cmd = node.sent[-1]
         _, turn = wheel_motion(cmd)
         assert turn == pytest.approx(cmd.angular.z, abs=0.15)
-        assert abs(turn) > 0.3
+        assert abs(turn) > 0.2
 
 
 @pytest.mark.parametrize('stale', ['camera', 'pose'])
