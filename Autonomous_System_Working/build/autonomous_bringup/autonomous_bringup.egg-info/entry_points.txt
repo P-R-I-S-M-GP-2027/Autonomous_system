@@ -1,2 +1,0 @@
-[console_scripts]
-autonomous_ui = autonomous_bringup.autonomous_ui:main
