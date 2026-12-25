@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 
+from autonomous_nav.camera_perception import CameraPerceptionNode
 from autonomous_nav.localization import LocalizationNode
 from autonomous_nav.motion_controller import MotionControllerNode
 from autonomous_nav.range_fusion import RangeFusionNode
@@ -19,7 +20,7 @@ CONFIG = Path(__file__).resolve().parents[2] / 'autonomous_bringup' / 'config'
 WHEEL_RADIUS = 0.03425
 WHEEL_SEPARATION = 0.173
 TICK_SPEED = 100.0 / 896.0 * 2.0 * math.pi * WHEEL_RADIUS  # m/s per tick per 10 ms
-MAX_TICKS = 6
+MAX_TICKS = 46
 
 
 @pytest.fixture(autouse=True)
@@ -151,41 +152,155 @@ def test_stops_when_robot_stream_is_lost(monkeypatch, stale):
     assert node.sent[-1].angular.z == 0.0
 
 
-def test_lane_switch_completes_at_motor_speed(monkeypatch):
-    """Drive a quantized kinematic model through one obstacle avoidance."""
+def test_stops_for_good_at_the_end_of_the_tape(monkeypatch):
     node = make_controller(monkeypatch)
-    x = y = yaw = 0.0
-    obstacle_x = 1.5
-    dt = 1.0 / 30.0
     node.control_loop()
     node.clock += 3.0
-    clearance_ok = True
-    for _ in range(int(40.0 / dt)):
-        node.clock += dt
-        lane_y = 0.4 if node.current_lane == 'left' else 0.0
-        ahead = obstacle_x - x - 0.155
-        visible = 0.0 < ahead < 2.0 and abs(y) < 0.2
-        # 380 px spans the 0.40 m lane at the scan band.
-        error = ((lane_y - y) - 0.4 * math.tan(yaw)) * 950.0
-        feed(node, error, (x, y, yaw), ahead if visible else math.inf, visible)
+    feed(node)
+    node.control_loop()
+    # Longer than track_length_m, which must not stop the robot.
+    for x in (1.0, 20.0):
+        node.clock += 0.033
+        feed(node, pose=(x, 0.0, 0.0))
         node.control_loop()
-        speed, turn = wheel_motion(node.sent[-1])
+        assert node.sent[-1].linear.x == pytest.approx(node.linear_speed)
+    for _ in range(30):
+        node.clock += 0.033
+        feed(node, pose=(20.0, 0.0, 0.0))
+        node.detected_cb(Bool(data=False))
+        node.control_loop()
+    assert node.state == 'FINISHED'
+    node.clock += 0.033
+    feed(node)
+    node.control_loop()
+    assert node.sent[-1].linear.x == 0.0
+
+
+def test_learns_trim_and_slows_down_off_centre(monkeypatch):
+    node = make_controller(monkeypatch)
+    node.control_loop()
+    node.clock += 3.0
+    feed(node)
+    node.control_loop()
+    for _ in range(60):
+        node.clock += 0.033
+        feed(node, 150.0, (0.0, 0.0, 0.3))
+        node.control_loop()
+    assert node.sent[-1].linear.x == pytest.approx(0.5 * node.linear_speed)
+    assert 0.0 < node.trim <= node.max_trim
+    for _ in range(30):
+        node.clock += 0.033
+        feed(node, 0.0, (0.0, 0.0, 0.3))
+        node.control_loop()
+    # Centred: full speed, and the start heading does not steer the robot.
+    assert node.sent[-1].linear.x == pytest.approx(node.linear_speed)
+    assert node.sent[-1].angular.z == pytest.approx(node.trim, abs=1e-3)
+
+
+def test_corrects_for_turning_the_camera_has_not_shown(monkeypatch):
+    node = make_controller(monkeypatch)
+    node.control_loop()
+    node.clock += 3.0
+    for yaw in (0.0, 0.0, 0.0, 0.0, 0.05, 0.1):
+        node.clock += 0.033
+        feed(node, 66.0, (0.0, 0.0, yaw))
+        node.control_loop()
+    # The robot already turned 0.1 rad, worth 66 px, since the shown image.
+    assert node.prev_err_px == pytest.approx(0.0, abs=1.0)
+
+
+def test_waits_when_no_tape_was_seen_yet(monkeypatch):
+    node = make_controller(monkeypatch)
+    node.control_loop()
+    node.clock += 3.0
+    for _ in range(40):
+        node.clock += 0.033
+        feed(node)
+        node.detected_cb(Bool(data=False))
+        node.control_loop()
+    assert node.state == 'LANE_FOLLOW'
+    assert node.sent[-1].linear.x == 0.0
+
+
+@pytest.mark.parametrize('width', [0.4, 0.6, 0.8])
+def test_lane_switch_centres_in_the_next_lane(monkeypatch, width):
+    """Avoid one obstacle with a delayed camera and lanes of unknown width."""
+    node = make_controller(monkeypatch)
+    x = y = yaw = turn = speed = 0.0
+    obstacle_x = 3.0
+    dt = 1.0 / 30.0
+    frames = []
+    clearance = math.inf
+    fast_yaw = 0.0
+    node.control_loop()
+    node.clock += 3.0
+    for _ in range(int(30.0 / dt)):
+        node.clock += dt
+        near = y + 0.4 * math.tan(yaw)  # Where the image bottom meets the floor
+        lane_y = width if near > 0.5 * width else 0.0
+        frames.append((lane_y - y) * 380.0 / width - 660.0 * math.tan(yaw))
+        ahead = obstacle_x - x - 0.155
+        hit = abs(y + (ahead + 0.155) * math.tan(yaw)) < 0.08
+        seen = 0.0 < ahead < 1.9 and hit
+        feed(node, frames[max(0, len(frames) - 7)], (x, y, yaw),
+             ahead if seen else math.inf, seen)
+        node.control_loop()
+        want_speed, want_turn = wheel_motion(node.sent[-1])
+        if node.switches_done and node.sent[-1].linear.x > 0.3:
+            fast_yaw = max(fast_yaw, abs(yaw))
+        speed += (want_speed - speed) * dt / 0.2
+        turn += (want_turn - turn) * dt / 0.2
         yaw += turn * dt
         x += speed * math.cos(yaw) * dt
         y += speed * math.sin(yaw) * dt
-        if abs(x + 0.155 - obstacle_x) < 0.02 and y < 0.25:
-            clearance_ok = False
+        if abs(x - obstacle_x) < 0.2:
+            clearance = min(clearance, y)
+        if x > 9.0:
+            break
     assert node.current_lane == 'left'
     assert node.switches_done == 1
-    assert y == pytest.approx(0.4, abs=0.06)
-    assert abs(yaw) < 0.2
-    assert x > obstacle_x
-    assert clearance_ok
+    assert not node.aligning
+    assert x > 9.0
+    assert y == pytest.approx(width, abs=0.04)
+    assert abs(yaw) < 0.1
+    assert clearance > 0.2
+    assert fast_yaw < 0.2  # Never speeds up while crooked
+
+
+def test_refuses_to_drive_when_navigation_runs_twice(monkeypatch):
+    node = make_controller(monkeypatch)
+    node.control_loop()
+    node.clock += 3.0
+    feed(node)
+    node.control_loop()
+    first = node.create_publisher(Pose2D, '/pose_rel', 10)
+    node.clock += 0.033
+    feed(node)
+    node.control_loop()
+    assert node.sent[-1].linear.x > 0.0
+    second = node.create_publisher(Pose2D, '/pose_rel', 10)
+    node.control_loop()
+    assert node.sent[-1].linear.x == 0.0
+    assert first and second
+
+
+def test_failed_lane_change_stops(monkeypatch):
+    node = make_controller(monkeypatch)
+    node.control_loop()
+    node.clock += 3.0
+    y = 0.0
+    for _ in range(300):
+        node.clock += 0.033
+        feed(node, -50.0, (1.3, y, 0.0), 0.8, True)
+        node.control_loop()
+        y += 0.005 if node.state == 'SWITCH_LEFT' else 0.0
+    assert node.state == 'FINISHED'
+    assert node.sent[-1].linear.x == 0.0
 
 
 def test_parameter_names_exist():
     """Reject misspelled overrides, which ROS would silently ignore."""
-    nodes = [LocalizationNode(), MotionControllerNode(), RangeFusionNode()]
+    nodes = [CameraPerceptionNode(), LocalizationNode(), MotionControllerNode(), RangeFusionNode()]
     with (CONFIG / 'robot.yaml').open() as stream:
         overrides = yaml.safe_load(stream)['/**']['ros__parameters']
     for name, value in overrides.items():
