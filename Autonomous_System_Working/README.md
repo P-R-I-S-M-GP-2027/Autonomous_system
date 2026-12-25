@@ -174,13 +174,17 @@ These start navigation too. Do not run `navigation.launch.py` at the same time.
 ## Dashboard and camera view
 
 ```bash
-# Real robot
-ros2 run autonomous_bringup autonomous_ui --ros-args -r /camera/image_raw:=/camera/image_decoded
+# Real robot, with physical_robot.launch.py running on the Raspberry Pi
+ROS_DOMAIN_ID=42 ros2 run autonomous_bringup autonomous_ui
 # Simulation
-ros2 run autonomous_bringup autonomous_ui
+ROS_DOMAIN_ID=0 ros2 run autonomous_bringup autonomous_ui
 # Detected tape is drawn in green on /camera/lane_debug
 ros2 run rqt_image_view rqt_image_view
 ```
+
+Choose a mode in the window and press Launch. **Real robot - watch only** starts every
+sensing node and shows each node's live value and rate, without sending drive commands.
+**Real robot - DRIVE** asks first. Simulations are refused while the real robot is online.
 
 ## Main settings
 

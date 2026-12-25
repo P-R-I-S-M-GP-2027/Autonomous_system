@@ -34,8 +34,10 @@ def start_navigation(context):
 
     params.update(task=LaunchConfiguration('task'),
                   use_sim_time=LaunchConfiguration('use_sim_time'))
-    for executable in ('camera_perception', 'range_fusion', 'localization', 'motion_controller',
-                       'lane_follower'):
+    executables = ['camera_perception', 'range_fusion', 'localization']
+    if LaunchConfiguration('drive').perform(context) == 'true':
+        executables += ['motion_controller', 'lane_follower']
+    for executable in executables:
         overrides = {}
         remappings = []
         if executable == 'lane_follower':
@@ -61,6 +63,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'real_robot', default_value='false', choices=['true', 'false'],
             description='Use the camera, odometry and speed limits of the Raspberry Pi robot.',
+        ),
+        DeclareLaunchArgument(
+            'drive', default_value='true', choices=['true', 'false'],
+            description='Set false to watch the sensors without sending drive commands.',
         ),
         OpaqueFunction(function=start_navigation),
     ])

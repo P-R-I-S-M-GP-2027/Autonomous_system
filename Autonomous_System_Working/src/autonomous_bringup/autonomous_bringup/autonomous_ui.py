@@ -18,19 +18,19 @@ import subprocess
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
 from cv_bridge import CvBridge
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Pose2D, Twist
 from nav_msgs.msg import Odometry
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, Imu, LaserScan
-from std_msgs.msg import String
+from sensor_msgs.msg import CompressedImage, Image, Imu, LaserScan
+from std_msgs.msg import Bool, Float32, String
 import yaml
 
 # ----------------------------------------------------------------- config ---
@@ -40,6 +40,20 @@ with CONFIG_PATH.open(encoding='utf-8') as config_file:
     LANE_PARAMS = yaml.safe_load(config_file)['lane_follower_node']['ros__parameters']
 
 TASKS = {
+    'Real robot - watch only': {
+        'launch': 'navigation.launch.py',
+        'info': 'All sensors, lane detection and fusion. Sends no drive commands.',
+        'gazebo': False,
+        'args': ['real_robot:=true', 'drive:=false'],
+    },
+    'Real robot - DRIVE': {
+        'launch': 'navigation.launch.py',
+        'info': 'The robot drives by itself. Publishes on /cmd_vel.',
+        'gazebo': False,
+        'args': ['real_robot:=true'],
+        'confirm': 'The real robot will start driving in about 2 seconds.\n\n'
+                   'Is it on the track with a clear path, or with its wheels lifted?',
+    },
     'Task 1 - Lane following': {
         'launch': 'shellcar_gazebo_task1.launch.py',
         'info': 'Follow the lane tape. Camera + path are the key views.',
@@ -47,12 +61,6 @@ TASKS = {
     'Task 2 - Obstacle avoidance': {
         'launch': 'shellcar_gazebo_task2.launch.py',
         'info': 'Lane following + obstacle detection and lane change.',
-    },
-    'Navigation only (5 nodes)': {
-        'launch': 'navigation.launch.py',
-        'info': 'Live sensors required. Publishes drive commands on /cmd_vel.',
-        'gazebo': False,
-        'args': ['real_robot:=true'],
     },
 }
 TOPICS = {
@@ -68,7 +76,31 @@ TOPICS = {
     'debug': LANE_PARAMS.get('debug_image_topic', '/camera/lane_debug'),
     'cmd': LANE_PARAMS.get('cmd_vel_topic', '/cmd_vel'),
     'state': '/lane_follower/state',
+    'compressed': '/camera/image_raw/compressed',  # Raspberry Pi stream
+    'decoded': '/camera/image_decoded',  # the same stream, decoded by navigation
 }
+# Every other node output: key, label, topic, type and how to show the value.
+STATUS_TOPICS = (
+    ('ekf', 'EKF odom', '/odometry/filtered', Odometry,
+     lambda m: f'{m.twist.twist.linear.x:.2f} m/s'),
+    ('pose', 'Pose', '/pose_rel', Pose2D, lambda m: f'{m.x:.2f}, {m.y:.2f}'),
+    ('lane', 'Lane found', '/lane/detected', Bool, lambda m: 'yes' if m.data else 'no'),
+    ('lane_err', 'Lane error', '/lane/error_px', Float32, lambda m: f'{m.data:.0f} px'),
+    ('vision', 'Cam obstacle', '/vision/obstacle_detected', Bool,
+     lambda m: 'yes' if m.data else 'no'),
+    ('fused', 'Fused dist', '/obstacle/fused_dist', Float32,
+     lambda m: f'{m.data:.2f} m' if math.isfinite(m.data) else 'clear'),
+    ('left_blk', 'Left side', '/obstacle/left_blocked', Bool,
+     lambda m: 'blocked' if m.data else 'free'),
+    ('right_blk', 'Right side', '/obstacle/right_blocked', Bool,
+     lambda m: 'blocked' if m.data else 'free'),
+)
+HEALTH = (
+    ('camera', 'Camera'), ('debug', 'Lane view'), ('imu', 'IMU'), ('odom', 'Wheel odom'),
+    ('us_left', 'Sonar left'), ('us_center', 'Sonar center'), ('us_right', 'Sonar right'),
+    ('tof', 'ToF'), *(topic[:2] for topic in STATUS_TOPICS),
+    ('state', 'State'), ('cmd', 'Drive cmd'),
+)
 
 OBSTACLE_DIST = float(LANE_PARAMS.get('obstacle_trigger_dist',
                                       LANE_PARAMS.get('obstacle_dist', 0.85)))
@@ -116,7 +148,9 @@ class Shared:
         self.ahead = math.inf
         self.cmd = (0.0, 0.0)
         self.frames = {'raw': (None, 0), 'debug': (None, 0)}
-        self.counts = {k: 0 for k in ('odom', 'imu', 'scan', 'tof', 'camera', 'debug', 'cmd')}
+        self.values = {}
+        self.robot_online = False
+        self.counts = {k: 0 for k in ('scan', *(key for key, _ in HEALTH))}
         self.seen = {k: 0.0 for k in self.counts}
 
     def touch(self, key):
@@ -131,7 +165,7 @@ class Shared:
                 'path': list(self.path), 'scan_xy': self.scan_xy,
                 'nearest': self.nearest, 'ahead': self.ahead, 'cmd': self.cmd,
                 'frames': dict(self.frames), 'counts': dict(self.counts),
-                'seen': dict(self.seen),
+                'seen': dict(self.seen), 'values': dict(self.values),
             }
 
     def recompute_ranges(self):
@@ -166,6 +200,11 @@ class Shared:
             self.path.clear()
 
 
+def nearest_text(scan):
+    distances = [r for r in scan.ranges if math.isfinite(r) and r < scan.range_max]
+    return f'{min(distances):.2f} m' if distances else 'clear'
+
+
 class TelemetryNode(Node):
     def __init__(self, shared):
         super().__init__('autonomous_ui')
@@ -181,12 +220,42 @@ class TelemetryNode(Node):
             for key, topic in TOPICS['ultrasonic'].items()
         ]
         self.create_subscription(LaserScan, TOPICS['tof'], self.on_tof, q)
-        self.create_subscription(
-            Image, TOPICS['camera'], lambda m: self.on_image(m, 'raw', 'camera'), q)
+        self.camera_topic = None
+        self.camera_subscription = None
+        self.create_timer(1.0, self.find_robot)
+        for key, _, topic, kind, show in STATUS_TOPICS:
+            self.create_subscription(
+                kind, topic, lambda m, key=key, show=show: self.on_status(key, show(m)), q)
         self.create_subscription(
             Image, TOPICS['debug'], lambda m: self.on_image(m, 'debug', 'debug'), q)
         self.create_subscription(Twist, TOPICS['cmd'], self.on_cmd, 10)
         self.create_subscription(String, TOPICS['state'], self.on_state, 10)
+
+    def find_robot(self):
+        """Follow the camera stream that costs the least Wi-Fi bandwidth."""
+        online = self.count_publishers(TOPICS['compressed']) > 0
+        with self.s.lock:
+            self.s.robot_online = online
+        if self.count_publishers(TOPICS['decoded']):
+            topic, kind = TOPICS['decoded'], Image
+        elif online:
+            topic, kind = TOPICS['compressed'], CompressedImage
+        elif self.count_publishers(TOPICS['camera']):
+            topic, kind = TOPICS['camera'], Image
+        else:
+            return
+        if topic == self.camera_topic:
+            return
+        if self.camera_subscription is not None:
+            self.destroy_subscription(self.camera_subscription)
+        self.camera_topic = topic
+        self.camera_subscription = self.create_subscription(
+            kind, topic, lambda m: self.on_image(m, 'raw', 'camera'), qos_profile_sensor_data)
+
+    def on_status(self, key, text):
+        with self.s.lock:
+            self.s.values[key] = text
+            self.s.touch(key)
 
     def on_odom(self, msg):
         p, o = msg.pose.pose.position, msg.pose.pose.orientation
@@ -203,12 +272,15 @@ class TelemetryNode(Node):
         yaw = math.degrees(math.atan2(2.0 * (o.w * o.z + o.x * o.y),
                                       1.0 - 2.0 * (o.y * o.y + o.z * o.z)))
         with self.s.lock:
-            self.s.imu_yaw = yaw
+            # The MPU6050 has no heading and marks it with -1.
+            self.s.imu_yaw = None if msg.orientation_covariance[0] < 0 else yaw
             self.s.touch('imu')
 
     def on_state(self, msg):
         with self.s.lock:
             self.s.state = msg.data
+            self.s.values['state'] = msg.data
+            self.s.touch('state')
 
     def on_ultrasonic_scan(self, sensor, msg):
         mount_x, mount_y, mount_angle = ULTRASONIC_MOUNTS[sensor]
@@ -229,6 +301,8 @@ class TelemetryNode(Node):
             self.s.ultrasonic_points[sensor] = points
             self.s.ultrasonic_seen[sensor] = time.monotonic()
             self.s.recompute_ranges()
+            self.s.values['us_' + sensor] = nearest_text(msg)
+            self.s.touch('us_' + sensor)
             self.s.touch('scan')
 
     def on_tof(self, msg):
@@ -250,11 +324,15 @@ class TelemetryNode(Node):
             self.s.tof_points = np.asarray(points, dtype=float).reshape((-1, 2))
             self.s.tof_seen = time.monotonic()
             self.s.recompute_ranges()
+            self.s.values['tof'] = nearest_text(msg)
             self.s.touch('tof')
 
     def on_image(self, msg, slot, counter):
         try:
-            frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+            if isinstance(msg, CompressedImage):
+                frame = self.bridge.compressed_imgmsg_to_cv2(msg, 'bgr8')
+            else:
+                frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
         except Exception as e:  # noqa: BLE001
             self.get_logger().warn(f'image convert failed: {e}', throttle_duration_sec=5.0)
             return
@@ -371,13 +449,14 @@ class AutonomousUI:
         head = ttk.Frame(r, padding=(16, 12, 16, 4))
         head.grid(row=0, column=0, columnspan=2, sticky='ew')
         head.columnconfigure(1, weight=1)
-        ttk.Label(head, text='Autonomous System', font=('TkDefaultFont', 18, 'bold')).grid(
-            row=0, column=0, sticky='w')
+        domain = os.environ.get('ROS_DOMAIN_ID', '0')
+        ttk.Label(head, text=f'Autonomous System  (ROS domain {domain})',
+                  font=('TkDefaultFont', 18, 'bold')).grid(row=0, column=0, sticky='w')
         self.status = ttk.Label(head, text='Ready', foreground=OK)
         self.status.grid(row=0, column=1, sticky='e')
 
         # controls
-        ctl = ttk.LabelFrame(r, text='Simulation', padding=10)
+        ctl = ttk.LabelFrame(r, text='Run', padding=10)
         ctl.grid(row=1, column=0, columnspan=2, padx=16, pady=6, sticky='ew')
         ctl.columnconfigure(5, weight=1)
         ttk.Label(ctl, text='Task:').grid(row=0, column=0, padx=(0, 6))
@@ -460,8 +539,14 @@ class AutonomousUI:
             row=4, column=0, sticky='w')
         self.chart = tk.Canvas(right, bg=PANEL, highlightthickness=0)
         self.chart.grid(row=5, column=0, sticky='nsew', pady=(4, 8))
-        self.health = ttk.Label(right, text='', font=('TkFixedFont', 8))
-        self.health.grid(row=6, column=0, sticky='w')
+        health = ttk.Frame(right)
+        health.grid(row=6, column=0, sticky='ew')
+        self.health = {}
+        for index, (key, label) in enumerate(HEALTH):
+            health.columnconfigure(index % 3, weight=1, uniform='h')
+            cell = ttk.Label(health, text=label, font=('TkDefaultFont', 8))
+            cell.grid(row=index // 3, column=index % 3, sticky='w')
+            self.health[key] = cell
 
     def card(self, parent, title, col):
         f = ttk.Frame(parent, style='Card.TFrame', padding=10)
@@ -486,6 +571,16 @@ class AutonomousUI:
             return
         task = TASKS[self.task.get()]
         launch_file = task['launch']
+        if task.get('gazebo', True) and self.shared.robot_online:
+            # Simulated drive commands would reach the real motors.
+            messagebox.showerror(
+                'Real robot connected',
+                'Stop the software on the Raspberry Pi before starting a simulation. '
+                'Its drive commands would also move the real robot.')
+            return
+        if 'confirm' in task and not messagebox.askokcancel(
+                'Drive the real robot?', task['confirm'], icon='warning', default='cancel'):
+            return
         self.gazebo = task.get('gazebo', True)
         cmd = ['ros2', 'launch', PACKAGE, launch_file, *task.get('args', [])]
         try:
@@ -580,7 +675,7 @@ class AutonomousUI:
         imu_alive = (now - snap['seen']['imu']) < 1.5 and snap['counts']['imu'] > 0
 
         self.c_pos.configure(text=f'{x:.2f}, {y:.2f} m' if have_odom else 'waiting...')
-        if imu_alive:
+        if imu_alive and snap['imu_yaw'] is not None:
             self.c_yaw.configure(text=f'{snap["imu_yaw"]:.1f}\u00b0 (IMU)', foreground=OK)
         elif have_odom:
             self.c_yaw.configure(text=f'{yaw:.1f}\u00b0 (odom)', foreground=FG)
@@ -609,14 +704,12 @@ class AutonomousUI:
         self.dist_hist.append(d if math.isfinite(d) else None)
 
     def update_health(self, snap, now):
-        parts = []
-        for k, label in (
-            ('odom', 'odom'), ('imu', 'imu'), ('scan', 'ultra'), ('tof', 'ToF'),
-            ('camera', 'cam'), ('debug', 'dbg'), ('cmd', 'cmd')
-        ):
-            alive = now - snap['seen'][k] < 1.5 and snap['counts'][k] > 0
-            parts.append(f'{label} {"OK " if alive else "-- "}{self.rates[k]:4.1f}Hz')
-        self.health.configure(text='  '.join(parts))
+        for key, label in HEALTH:
+            alive = snap['counts'][key] > 0 and now - snap['seen'][key] < 1.5
+            value = snap['values'].get(key, '') if alive else 'no data'
+            rate = f'{self.rates[key]:.0f} Hz' if alive else ''
+            self.health[key].configure(text=f'{label}: {value} {rate}',
+                                       foreground=OK if alive else MUTED)
 
     def drain_log(self):
         try:
