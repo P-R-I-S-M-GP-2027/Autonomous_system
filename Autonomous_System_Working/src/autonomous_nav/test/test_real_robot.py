@@ -93,6 +93,23 @@ def test_single_beam_scan_reaches_obstacle_distance():
     assert node.range_data['tof'][1] < 0.14
 
 
+def test_distance_goes_silent_only_without_any_range_sensor():
+    node = RangeFusionNode()
+    node.clock = 100.0
+    node.now_sec = lambda: node.clock
+    sent = []
+    node.dist_pub.publish = sent.append
+    node.publish_fused()
+    assert not sent
+    # One working sensor with a clear path is enough to keep driving.
+    node.scan_cb(LaserScan(range_min=0.05, range_max=4.0, ranges=[math.inf]), 'ult_right')
+    node.publish_fused()
+    assert sent[-1].data == math.inf
+    node.clock += 1.0
+    node.publish_fused()
+    assert len(sent) == 1
+
+
 def test_steering_survives_motor_limits(monkeypatch):
     node = make_controller(monkeypatch)
     node.control_loop()
@@ -110,7 +127,7 @@ def test_steering_survives_motor_limits(monkeypatch):
         assert abs(turn) > 0.2
 
 
-@pytest.mark.parametrize('stale', ['camera', 'pose'])
+@pytest.mark.parametrize('stale', ['camera', 'pose', 'range'])
 def test_stops_when_robot_stream_is_lost(monkeypatch, stale):
     node = make_controller(monkeypatch)
     node.control_loop()
@@ -127,6 +144,8 @@ def test_stops_when_robot_stream_is_lost(monkeypatch, stale):
             node.detected_cb(Bool(data=True))
         if stale != 'pose':
             node.pose_cb(Pose2D())
+        if stale != 'range':
+            node.dist_cb(Float32(data=math.inf))
         node.control_loop()
     assert node.sent[-1].linear.x == 0.0
     assert node.sent[-1].angular.z == 0.0

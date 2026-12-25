@@ -124,6 +124,7 @@ class RangeFusionNode(Node):
         if all((now - data[0]) > self.sensor_timeout for data in self.range_data.values()):
             self.get_logger().warning(
                 'No range sensor data, obstacles are not detected', throttle_duration_sec=5.0)
+            return  # The motion controller stops when this distance goes silent.
         ult_dists = []
         tof_dist = math.inf
         left_blocked = False

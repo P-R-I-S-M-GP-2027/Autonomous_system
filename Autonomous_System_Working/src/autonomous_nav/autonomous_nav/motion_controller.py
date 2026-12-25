@@ -112,6 +112,7 @@ class MotionControllerNode(Node):
         self.lane_detected = False
         self.lane_stamp = -math.inf
         self.pose_stamp = -math.inf
+        self.dist_stamp = -math.inf
         self.lane_err_px = 0.0
         self.vision_obs = False
         self.fused_dist = math.inf
@@ -151,6 +152,7 @@ class MotionControllerNode(Node):
 
     def dist_cb(self, msg: Float32) -> None:
         self.fused_dist = msg.data
+        self.dist_stamp = self.now_sec()
 
     def left_blk_cb(self, msg: Bool) -> None:
         self.left_blocked = msg.data
@@ -188,6 +190,11 @@ class MotionControllerNode(Node):
         if (now - self.pose_stamp) > self.sensor_timeout:
             # Odometry is missing, for example when the robot link drops.
             self.get_logger().warning('No odometry, stopping', throttle_duration_sec=2.0)
+            self.publish_outputs(cmd)
+            return
+        if (now - self.dist_stamp) > self.sensor_timeout:
+            # Every range sensor is silent, so an obstacle would not be seen.
+            self.get_logger().warning('No range sensors, stopping', throttle_duration_sec=2.0)
             self.publish_outputs(cmd)
             return
         lane_detected = self.lane_detected and (now - self.lane_stamp) <= self.sensor_timeout
