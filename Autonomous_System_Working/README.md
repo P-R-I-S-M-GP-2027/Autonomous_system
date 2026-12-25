@@ -36,7 +36,7 @@ and I2C signals. Each bias is subtracted from the raw reading.
 | Wheel radius | 0.03425 m |
 | Wheel separation | 0.173 m |
 | Travel per encoder tick | 0.24 mm |
-| Motor limit | 6 ticks per 10 ms, 0.144 m/s per wheel |
+| Motor limit | 46 ticks per 10 ms, 1.10 m/s per wheel |
 | Side ultrasonic angle | 30 degrees outward |
 
 ### Software
@@ -162,6 +162,37 @@ ros2 launch autonomous_bringup navigation.launch.py real_robot:=true task:=2
 Use `task:=1` for lane following only. `real_robot:=true` applies `config/robot.yaml`.
 Without it the simulation speeds are used, which are too fast for the motors to steer.
 
+## Drive with the keyboard
+
+Install once on the laptop: `sudo apt install ros-jazzy-teleop-twist-keyboard`.
+Start the Pi launch first and leave `navigation.launch.py` off, because both publish
+`/cmd_vel`. Lift the wheels on the first run.
+
+```bash
+export ROS_DOMAIN_ID=42
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p speed:=0.12 -p turn:=0.28
+```
+
+Hold a key to keep moving: `i` forward, `,` backward, `u`/`o` forward left/right,
+`j`/`l` turn on the spot, `k` stop. `w`/`x` change the forward speed and `e`/`c` the turning
+speed. Teleop does not stop for obstacles.
+
+### Motor speed limit
+
+`max_ticks_per_frame` in `shellcar_control.xacro` in the `Autonomous_hardware` repository caps each wheel. It
+is 46 (1.10 m/s), which allows 1 m/s with a little room to steer. The model's wheel limit is
+35 rad/s. The original cap was 6 (0.144 m/s).
+**The new cap has not been tested on the real motors, which may top out lower.** To measure
+them, lift the wheels, run teleop with `speed:=1.0`, hold `i` and read:
+
+```bash
+ros2 topic echo /joint_states --field velocity
+```
+
+Multiply the slower wheel's steady value (rad/s) by 0.03425 to get its top speed in m/s. Keep
+`speed + 0.0865 * turn` below that, or the robot cannot steer. After changing the cap, rebuild
+on the Pi and restart `physical_robot.launch.py`.
+
 ## Run the simulation
 
 ```bash
@@ -205,7 +236,7 @@ them for the real robot.
 | `require_vision_confirm` | true | true | Camera must also see a colored obstacle |
 | `roi_top_ratio`, `roi_bottom_ratio` | 0.32, 0.44 | 0.32, 0.44 | Image band searched for tape |
 
-On the real robot keep `linear_speed + 0.0865 * max_angular` at or below about 0.144.
+On the real robot keep `linear_speed + 0.0865 * max_angular` at or below about 1.10, or the measured motor maximum if lower.
 Above that both wheels reach their limit and the robot cannot steer.
 
 ## Test

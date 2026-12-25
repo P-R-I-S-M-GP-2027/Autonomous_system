@@ -6,7 +6,7 @@
     # The robot's EKF combines wheel odometry with the MPU6050 yaw rate.
     odom_topic: /odometry/filtered
 
-    # The motor driver is limited to 6 ticks per 10 ms, 0.144 m/s per wheel.
+    # The motor driver is limited to 46 ticks per 10 ms, 1.10 m/s per wheel.
     # linear + 0.0865 * angular must stay below this or steering is lost.
     # These are the fastest values that keep steering reserve.
     linear_speed: 0.12
